@@ -1,0 +1,270 @@
+#include "config.hpp"
+#include "engine_resolver.hpp"
+#include "hardware.hpp"
+#include "json_util.hpp"
+#include "process_mgr.hpp"
+#include "xdg_paths.hpp"
+
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+using namespace strata::optmus;
+
+namespace {
+
+int g_checks = 0;
+int g_fails = 0;
+
+void check(bool cond, const char* msg) {
+    ++g_checks;
+    if (!cond) {
+        std::fprintf(stderr, "FAIL: %s\n", msg);
+        ++g_fails;
+    }
+}
+
+void test_json_roundtrip() {
+    JsonBuilder jb;
+    jb.begin_object();
+    jb.field_int("pid", 12345);
+    jb.field_str("executable", "/opt/bin/strata \"test\"\\path");
+    jb.field_str("mode", "server");
+    jb.field_bool("active", true);
+    jb.field_null("optional");
+    jb.end_object();
+
+    FlatJsonObject obj;
+    std::string err;
+    check(parse_flat_json_object(jb.str(), obj, err), "parse_flat_json_object valid");
+    check(obj.get_int("pid") == 12345, "json int roundtrip");
+    check(obj.get_str("executable") == "/opt/bin/strata \"test\"\\path", "json escaped string roundtrip");
+    check(obj.get_str("mode") == "server", "json string roundtrip");
+    check(obj.get_bool("active") == true, "json bool roundtrip");
+    check(obj.has("optional"), "json null key present");
+
+    check(!parse_flat_json_object("{bad", obj, err), "parse_flat_json_object rejects malformed");
+}
+
+void test_xdg_paths() {
+    EnvMap env = {
+        {"HOME", "/tmp/fakehome"},
+        {"XDG_CONFIG_HOME", "/tmp/xcfg"},
+        {"XDG_STATE_HOME", "/tmp/xstate"},
+        {"XDG_CACHE_HOME", "/tmp/xcache"},
+    };
+    XdgPaths p = resolve_xdg_paths(env);
+    check(p.config_dir == "/tmp/xcfg/strata-optmus", "XDG_CONFIG_HOME honored");
+    check(p.config_file == "/tmp/xcfg/strata-optmus/config.toml", "config file path");
+    check(p.state_file == "/tmp/xstate/strata-optmus/instance.json", "state file path");
+    check(p.log_file == "/tmp/xstate/strata-optmus/logs/strata-optmus.log", "log file path");
+    check(p.bench_dir == "/tmp/xcache/strata-optmus/benchmarks", "bench dir path");
+
+    EnvMap fallback_env = {{"HOME", "/tmp/onlyhome"}};
+    XdgPaths pf = resolve_xdg_paths(fallback_env);
+    check(pf.config_dir == "/tmp/onlyhome/.config/strata-optmus", "XDG config fallback");
+    check(pf.state_dir == "/tmp/onlyhome/.local/state/strata-optmus", "XDG state fallback");
+    check(pf.cache_dir == "/tmp/onlyhome/.cache/strata-optmus", "XDG cache fallback");
+}
+
+void test_config_roundtrip_and_validation() {
+    Config cfg = default_config();
+    std::vector<std::string> errs, warns;
+    check(validate_config(cfg, errs, warns), "default config valid");
+    check(errs.empty(), "default config zero errors");
+    check(cfg.server.host == "127.0.0.1", "default host localhost");
+    check(cfg.server.port == 8096, "default port != hub 20120");
+    check(cfg.p100.kernel == "default", "default kernel has no experimental override");
+    check(!cfg.p100.prefill_fast && !cfg.p100.half2_prefill && !cfg.p100.gr_q8_sm60,
+          "default P100 experimental flags are OFF");
+
+    cfg.model.path = "/models/qwen4-iq3xxs.gguf";
+    cfg.hardware.context_size = 32768;
+    cfg.hardware.kv_cache = "q4_0";
+    cfg.p100.kernel = "xmad";
+    cfg.p100.smem_grid = 3;
+    cfg.p100.gr_q8_sm60 = true;
+
+    std::string toml = serialize_config_toml(cfg);
+    Config parsed;
+    std::string err;
+    check(parse_config_toml(toml, parsed, err), "TOML roundtrip parses cleanly");
+    check(parsed.model.path == "/models/qwen4-iq3xxs.gguf", "TOML model.path preserved");
+    check(parsed.hardware.context_size == 32768, "TOML context_size preserved");
+    check(parsed.hardware.kv_cache == "q4_0", "TOML kv_cache preserved");
+    check(parsed.p100.kernel == "xmad", "TOML p100.kernel preserved");
+    check(parsed.p100.smem_grid == 3, "TOML p100.smem_grid preserved");
+    check(parsed.p100.gr_q8_sm60 == true, "TOML p100.gr_q8_sm60 preserved");
+
+    // Validation error cases
+    Config bad = default_config();
+    check(!config_set(bad, "server.port", "0", err), "port 0 rejected");
+    check(!config_set(bad, "server.port", "70000", err), "port 70000 rejected");
+    check(!config_set(bad, "p100.kernel", "bogus", err), "invalid kernel rejected");
+    check(!config_set(bad, "p100.smem_grid", "9", err), "smem_grid 9 rejected");
+    check(!config_set(bad, "hardware.kv_cache", "int3", err), "invalid kv_cache rejected");
+    check(!config_set(bad, "hardware.context_size", "64", err), "tiny context rejected");
+    check(!config_set(bad, "does.not.exist", "1", err), "unknown key rejected");
+
+    // Warning cases
+    Config warn_cfg = default_config();
+    warn_cfg.server.port = 20120;
+    warn_cfg.p100.smem_grid = 2;
+    warn_cfg.hardware.context_size = 262144;
+    check(validate_config(warn_cfg, errs, warns), "warning config still valid");
+    check(warns.size() >= 3, "warnings emitted for port 20120, smem without xmad, and 256K ctx");
+}
+
+void test_hardware_parsers() {
+    HardwareInfo hw;
+    const std::string cpu =
+        "processor\t: 0\n"
+        "model name\t: Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz\n"
+        "flags\t\t: fpu sse4_2 avx avx2 fma\n"
+        "processor\t: 1\n"
+        "flags\t\t: fpu sse4_2 avx avx2 fma\n";
+    check(parse_cpuinfo(cpu, hw), "parse_cpuinfo ok");
+    check(hw.cpu_cores == 2, "cpu_cores == 2");
+    check(hw.has_avx2 && !hw.has_avx512f, "avx2 true, avx512f false");
+
+    const std::string mem =
+        "MemTotal:       16384000 kB\n"
+        "MemAvailable:   12288000 kB\n"
+        "SwapTotal:       8192000 kB\n"
+        "SwapFree:        8000000 kB\n";
+    check(parse_meminfo(mem, hw), "parse_meminfo ok");
+    check(hw.ram_total_mib == 16000, "ram_total_mib parsed");
+    check(hw.ram_available_mib == 12000, "ram_available_mib parsed");
+
+    const std::string smi_p100 = "0, Tesla P100-PCIE-16GB, 16384, 16120, 6.0, 550.120\n";
+    auto gpus = parse_nvidia_smi_csv(smi_p100);
+    check(gpus.size() == 1 && gpus[0].is_p100 && gpus[0].memory_total_mib == 16384, "nvidia-smi P100 parsed");
+
+    const std::string smi_other = "0, NVIDIA GeForce RTX 3060, 12288, 12000, 8.6, 560.35\n";
+    auto gpus2 = parse_nvidia_smi_csv(smi_other);
+    check(gpus2.size() == 1 && !gpus2[0].is_p100, "nvidia-smi non-P100 flagged false");
+
+    std::string ver;
+    int maj = 0, min = 0;
+    check(parse_cuda_version_output("Cuda compilation tools, release 12.8, V12.8.61\n", ver, maj, min) &&
+              maj == 12 && min == 8 && ver == "12.8",
+          "CUDA 12.8 version parsed");
+    check(parse_cuda_version_output("Cuda compilation tools, release 13.5, V13.5.1\n", ver, maj, min) &&
+              maj == 13 && min == 5,
+          "CUDA 13.5 version parsed");
+
+    std::string label;
+    check(is_p100_pci_device("0x10de", "0x15f8", label), "PCI 0x15f8 detected as P100 16GB");
+    check(!is_p100_pci_device("0x1002", "0x6649", label), "AMD PCI device not P100");
+}
+
+void test_proc_stat_parser() {
+    std::string st;
+    // Comm containing both spaces and parentheses!
+    const std::string line =
+        "4242 (strata (test) worker) S 1 4242 4242 0 -1 4194304 100 0 0 0 1 2 0 0 20 0 1 0 9876543 1024 10 0 0\n";
+    check(parse_proc_stat_starttime(line, st), "parse_proc_stat_starttime ok");
+    check(st == "9876543", "starttime handles spaces and parens in comm");
+    check(!parse_proc_stat_starttime("broken line", st), "malformed stat line rejected");
+}
+
+void test_resolver_and_env_precedence() {
+    Config cfg = default_config();
+    XdgPaths xdg = resolve_xdg_paths({{"HOME", "/tmp/test"}});
+    ResolvedPaths rp;
+    rp.engine_bin = "/usr/lib/strata-optmus/strata-optmus-engine";
+    rp.server_script = "/usr/share/strata-optmus/terminal/serve/server.py";
+    rp.python_bin = "/usr/bin/python3";
+
+    // 1. Default conservative profile sets NO experimental P100 env vars
+    {
+        LaunchOverrides ov;
+        LaunchSpec spec;
+        std::string err;
+        check(build_launch_spec(cfg, ov, {}, xdg, rp, spec, err), "default build_launch_spec ok");
+        check(spec.env.count("STRATA_IQ_SM60_IMPL") == 0, "default sets no STRATA_IQ_SM60_IMPL");
+        check(spec.env.count("STRATA_GR_Q8_SM60") == 0, "default sets no STRATA_GR_Q8_SM60");
+        check(spec.env.count("STRATA_PF_H2_SM60") == 0, "default sets no STRATA_PF_H2_SM60");
+        check(spec.env.count("STRATA_P100_PREFILL_FAST") == 0, "default sets no STRATA_P100_PREFILL_FAST");
+        check(spec.host == "127.0.0.1" && spec.port == 8096, "default server bind 127.0.0.1:8096");
+    }
+
+    // 2. Explicit XMAD + GR Q8 + half2 prefill mapping (STRATA_GR_Q8_SM60 MUST be "12"!)
+    {
+        LaunchOverrides ov;
+        ov.has_kernel = true; ov.kernel = "xmad";
+        ov.has_smem_grid = true; ov.smem_grid = 3;
+        ov.has_smem_signs = true; ov.smem_signs = 1;
+        ov.has_gr_q8_sm60 = true; ov.gr_q8_sm60 = true;
+        ov.has_half2_prefill = true; ov.half2_prefill = true;
+        ov.has_prefill_fast = true; ov.prefill_fast = true;
+        ov.has_attn_hfma2 = true; ov.attn_hfma2 = true;
+        ov.has_scores_hfma2 = true; ov.scores_hfma2 = true;
+        ov.has_q8_hfma2 = true; ov.q8_hfma2 = true;
+        ov.has_mtp_hc_q8 = true; ov.mtp_hc_q8 = true;
+        ov.has_mtp_penalty = true; ov.mtp_penalty = true;
+        ov.extra_args = {"--stats", "--max-new", "32"};
+        LaunchSpec spec;
+        std::string err;
+        check(build_launch_spec(cfg, ov, {}, xdg, rp, spec, err), "xmad launch spec ok");
+        check(spec.env["STRATA_IQ_SM60_IMPL"] == "xmad", "STRATA_IQ_SM60_IMPL=xmad");
+        check(spec.env["STRATA_IQ_SM60_SMEM_GRID"] == "3", "STRATA_IQ_SM60_SMEM_GRID=3");
+        check(spec.env["STRATA_IQ_SM60_SMEM_SIGNS"] == "1", "STRATA_IQ_SM60_SMEM_SIGNS=1");
+        check(spec.env["STRATA_GR_Q8_SM60"] == "12", "STRATA_GR_Q8_SM60=12 (verified contract)");
+        check(spec.env["STRATA_PF_H2_SM60"] == "1", "STRATA_PF_H2_SM60=1");
+        check(spec.env["STRATA_P100_PREFILL_FAST"] == "1", "STRATA_P100_PREFILL_FAST=1");
+        check(spec.env["STRATA_ATTN_SM60_HFMA2"] == "1", "STRATA_ATTN_SM60_HFMA2=1");
+        check(spec.env["STRATA_SCORES_DX_HFMA2"] == "1", "STRATA_SCORES_DX_HFMA2=1");
+        check(spec.env["STRATA_Q8_SM60_HFMA2"] == "1", "STRATA_Q8_SM60_HFMA2=1");
+        check(spec.env["STRATA_MTP_HC_Q8"] == "1", "STRATA_MTP_HC_Q8=1");
+        check(spec.env["STRATA_MTP_PENALTY"] == "1", "STRATA_MTP_PENALTY=1");
+        check(spec.runconfig_json.find("\"--stats\"") != std::string::npos, "extra args forwarded into runconfig");
+    }
+
+    // 3. Precedence: CLI flag > caller env > config > preset
+    {
+        Config c = default_config();
+        c.general.profile = "p100-xmad";
+        c.p100.kernel = "xmad";
+        EnvMap caller_env = {{"STRATA_IQ_SM60_IMPL", "hfma2"}, {"STRATA_CUSTOM_KEEP", "42"}};
+        LaunchOverrides ov;
+        LaunchSpec spec;
+        std::string err;
+        check(build_launch_spec(c, ov, caller_env, xdg, rp, spec, err), "caller env precedence spec ok");
+        check(spec.env["STRATA_IQ_SM60_IMPL"] == "hfma2", "caller env overrides config/preset");
+        check(spec.env["STRATA_CUSTOM_KEEP"] == "42", "unrelated STRATA_* env preserved");
+
+        ov.has_kernel = true; ov.kernel = "xmad";
+        check(build_launch_spec(c, ov, caller_env, xdg, rp, spec, err), "CLI override spec ok");
+        check(spec.env["STRATA_IQ_SM60_IMPL"] == "xmad", "explicit CLI flag overrides caller env");
+    }
+
+    // 4. Engine resolver precedence (CLI > env > config)
+    {
+        Config c = default_config();
+        c.general.engine_path = "/cfg/engine";
+        LaunchOverrides ov;
+        ResolvedPaths r1 = resolve_paths(c, ov, {}, "/bin/strata-optmus", "/nowhere");
+        check(r1.engine_bin == "/cfg/engine", "config engine_path used");
+        ResolvedPaths r2 = resolve_paths(c, ov, {{"STRATA_OPTMUS_ENGINE", "/env/engine"}}, "/bin/strata-optmus", "/nowhere");
+        check(r2.engine_bin == "/env/engine", "env STRATA_OPTMUS_ENGINE overrides config");
+        ov.has_engine_bin = true; ov.engine_bin = "/cli/engine";
+        ResolvedPaths r3 = resolve_paths(c, ov, {{"STRATA_OPTMUS_ENGINE", "/env/engine"}}, "/bin/strata-optmus", "/nowhere");
+        check(r3.engine_bin == "/cli/engine", "CLI --engine-bin overrides env and config");
+    }
+}
+
+}  // namespace
+
+int main() {
+    test_json_roundtrip();
+    test_xdg_paths();
+    test_config_roundtrip_and_validation();
+    test_hardware_parsers();
+    test_proc_stat_parser();
+    test_resolver_and_env_precedence();
+
+    std::printf("strata_optmus_cli_test: %d checks, %d failed\n", g_checks, g_fails);
+    return g_fails == 0 ? 0 : 1;
+}
