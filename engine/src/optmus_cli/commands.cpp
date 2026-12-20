@@ -88,6 +88,12 @@ void print_subcommand_help(const std::string& cmd) {
         std::printf(
             "Usage: strata-optmus launch [options] [-- <extra engine args>]\n\n"
             "Launch the managed engine or OpenAI-compatible server (bound to 127.0.0.1 by default).\n\n"
+            "Modes: 'server' starts the OpenAI-compatible server (no prompt tokens needed). 'engine' runs ONE\n"
+            "generation and needs token input after '--', e.g.\n"
+            "  strata-optmus launch --mode engine --model M.gguf --kernel xmad -- --tokens 1,2,3,4 --max-new 32\n"
+            "It runs in the foreground (output and exit status reach you) unless --background is given or the\n"
+            "engine args contain --serve. Flags launch controls itself (--native, --max-context, --kv, --pack, --gpu)\n"
+            "are rejected after '--'.\n\n"
             "General & model options:\n"
             "  --profile NAME           p100-conservative | stock | p100-xmad | p100-hfma2\n"
             "  --mode MODE              server | engine | nemochonk\n"
@@ -142,6 +148,7 @@ void print_subcommand_help(const std::string& cmd) {
             "  --kq256                  STRATA_KQ256=1\n\n"
             "Control options:\n"
             "  --foreground             Run attached in foreground (forwards SIGINT/SIGTERM)\n"
+            "  --background             Detach even for a one-shot --mode engine run (output goes to the log)\n"
             "  --dry-run                Print resolved command and env without starting\n"
             "  --allow-root             Allow launching as UID 0\n"
             "  --json                   Emit machine-readable JSON output\n"
@@ -865,6 +872,7 @@ int cmd_config(int argc, char** argv, const XdgPaths& xdg) {
 int cmd_launch(int argc, char** argv, const XdgPaths& xdg, const EnvMap& env) {
     LaunchOverrides ov;
     bool foreground = false;
+    bool background = false;
     bool dry_run = false;
     bool allow_root = false;
     bool as_json = false;
@@ -878,6 +886,7 @@ int cmd_launch(int argc, char** argv, const XdgPaths& xdg, const EnvMap& env) {
         }
         if (a == "-h" || a == "--help") { print_subcommand_help("launch"); return 0; }
         else if (a == "--foreground") foreground = true;
+        else if (a == "--background") background = true;
         else if (a == "--dry-run") dry_run = true;
         else if (a == "--allow-root") allow_root = true;
         else if (a == "--json") as_json = true;
@@ -1020,6 +1029,15 @@ int cmd_launch(int argc, char** argv, const XdgPaths& xdg, const EnvMap& env) {
             return rc_of(ExitCode::ProcessStateError);
         }
     }
+
+    if (foreground && background) {
+        std::fprintf(stderr, "error: --foreground and --background are mutually exclusive\n");
+        return rc_of(ExitCode::InvalidUsage);
+    }
+    // A one-shot engine run (no --serve) is a job, not a service: run it in the foreground so its output and exit
+    // status reach the caller. A detached launch would report success before the engine even finished loading.
+    const bool one_shot_engine = spec.mode == "engine" && !engine_args_have_flag(ov.extra_args, "--serve");
+    if (one_shot_engine && !background) foreground = true;
 
     InstanceState st;
     ExitCode rc = launch_managed(spec, xdg, foreground, dry_run, st, err);
@@ -1876,7 +1894,7 @@ int cmd_completion(int argc, char** argv) {
             "  esac\n"
             "  case \"$cmd\" in\n"
             "    setup) COMPREPLY=( $(compgen -W \"--write-config --force --dry-run --json --help\" -- \"$cur\") ) ;;\n"
-            "    launch) COMPREPLY=( $(compgen -W \"--profile --mode --engine-bin --model --pack --tokenizer --mtp --gpu --context --kv --kv-grow --vram-reserve-mib --ram-keep-gib --resident-budget-gib --expert-cache --host --port --api-key --kernel --smem-grid --smem-signs --prefill-fast --half2-prefill --hgemm-sm60 --attn-hfma2 --scores-hfma2 --q8-hfma2 --gr-q8 --mtp-hc-q8 --mtp-penalty --df2-hfma2 --df2-head-q4 --nvfp4-sm60 --nvfp4-avx2-packed --kq256 --foreground --dry-run --json --help\" -- \"$cur\") ) ;;\n"
+            "    launch) COMPREPLY=( $(compgen -W \"--profile --mode --engine-bin --model --pack --tokenizer --mtp --gpu --context --kv --kv-grow --vram-reserve-mib --ram-keep-gib --resident-budget-gib --expert-cache --host --port --api-key --kernel --smem-grid --smem-signs --prefill-fast --half2-prefill --hgemm-sm60 --attn-hfma2 --scores-hfma2 --q8-hfma2 --gr-q8 --mtp-hc-q8 --mtp-penalty --df2-hfma2 --df2-head-q4 --nvfp4-sm60 --nvfp4-avx2-packed --kq256 --foreground --background --dry-run --json --help\" -- \"$cur\") ) ;;\n"
             "    stop) COMPREPLY=( $(compgen -W \"--timeout --force --dry-run --json --help\" -- \"$cur\") ) ;;\n"
             "    status) COMPREPLY=( $(compgen -W \"--json --help\" -- \"$cur\") ) ;;\n"
             "    doctor) COMPREPLY=( $(compgen -W \"--strict --json --help\" -- \"$cur\") ) ;;\n"

@@ -1,4 +1,5 @@
 #include "engine_resolver.hpp"
+#include "bench.hpp"
 #include "config.hpp"
 #include "hardware.hpp"
 #include "json_util.hpp"
@@ -96,6 +97,58 @@ void apply_env_choice(EnvMap& out_env,
 
 bool cfg_str_eq_default(const std::string& s) {
     return s.empty() || s == "default";
+}
+
+
+// Validates the arguments of a one-shot `--mode engine` run. The engine needs token input (it has no tokenizer);
+// without it it exits with a usage error only after loading, which a background launch would never report.
+bool validate_engine_token_args(const std::vector<std::string>& args, int64_t context, std::string& err) {
+    const bool serve = engine_args_have_flag(args, "--serve");
+    const bool has_tokens = engine_args_have_flag(args, "--tokens");
+    const bool has_file = engine_args_have_flag(args, "--tokens-file");
+    if (has_tokens && has_file) {
+        err = "supply one token input only: --tokens or --tokens-file";
+        return false;
+    }
+    int64_t n_tokens = 0;
+    if (has_tokens || has_file) {
+        const std::string flag = has_tokens ? "--tokens" : "--tokens-file";
+        auto it = std::find(args.begin(), args.end(), flag);
+        if (it + 1 == args.end()) {
+            err = flag + " needs a value";
+            return false;
+        }
+        std::vector<int64_t> toks;
+        std::string e;
+        const bool okp = has_tokens ? parse_token_list(*(it + 1), toks, e) : load_token_file(*(it + 1), toks, e);
+        if (!okp) {
+            err = flag + ": " + e;
+            return false;
+        }
+        n_tokens = static_cast<int64_t>(toks.size());
+    } else if (!serve) {
+        err = "--mode engine runs one generation and needs token input (the engine has no tokenizer): pass '-- --tokens 1,2,3,4 [--max-new N]' "
+              "or '-- --tokens-file FILE'; use --mode server for the OpenAI-compatible server";
+        return false;
+    }
+    int64_t max_new = 0;
+    auto mn = std::find(args.begin(), args.end(), "--max-new");
+    if (mn != args.end()) {
+        char* endp = nullptr;
+        const std::string v = (mn + 1 == args.end()) ? std::string() : *(mn + 1);
+        const long long x = std::strtoll(v.c_str(), &endp, 10);
+        if (v.empty() || *endp != '\0' || x < 1) {
+            err = "--max-new must be a positive integer";
+            return false;
+        }
+        max_new = x;
+    }
+    if (n_tokens > 0 && n_tokens + max_new > context) {
+        err = "prompt (" + std::to_string(n_tokens) + " tokens) + --max-new (" + std::to_string(max_new) + ") exceeds the context of " +
+              std::to_string(context) + " tokens; raise --context or shorten the prompt";
+        return false;
+    }
+    return true;
 }
 
 }  // namespace
@@ -466,6 +519,23 @@ bool build_launch_spec(const Config& base_cfg,
         return false;
     }
     spec.engine_bin = paths.engine_bin;
+
+    // Extra engine arguments: reject flags that `launch` itself controls (a later duplicate would silently win in the
+    // engine and make the reported config/state lie) and validate the one-shot token input before anything starts.
+    {
+        static const char* kControlled[] = {"--native", "--model", "--max-context", "--kv", "--pack", "--gpu"};
+        for (const auto& x : overrides.extra_args) {
+            for (const char* c : kControlled) {
+                if (x == c) {
+                    err = "'" + x + "' is controlled by launch; use the matching launch option (--model, --context, --kv, --pack, --gpu) instead of passing it after '--'";
+                    return false;
+                }
+            }
+        }
+    }
+    if (cfg.general.mode == "engine") {
+        if (!validate_engine_token_args(overrides.extra_args, cfg.hardware.context_size, err)) return false;
+    }
 
     std::vector<std::string> engine_args;
     if (!cfg.hardware.gpu.empty()) {

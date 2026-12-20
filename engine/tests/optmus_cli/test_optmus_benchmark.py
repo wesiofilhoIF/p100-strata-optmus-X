@@ -166,6 +166,30 @@ def main() -> int:
         rc = run(cli, ["benchmark", "--suite", "cpu", "--dry-run"], env)
         check(rc.returncode == 2, "cpu suite requires an explicit benchmark binary")
 
+        # 11. launch --mode engine: token input is validated, forwarded, run in the foreground, exit status propagates.
+        lbase = ["launch", "--mode", "engine", "--engine-bin", str(stub), "--model", str(model), "--allow-root"]
+        for extra in (["--tokens", "1,,2"], ["--tokens", "1,2", "--tokens-file", str(tf)], ["--tokens-file", str(tmp / "nope")],
+                      ["--max-new", "4"], [], ["--tokens", "1,2", "--max-new", "0"],
+                      ["--tokens", "1,2", "--max-context", "9"], ["--tokens", "1,2", "--native", "x"]):
+            dump.exists() and dump.unlink()
+            rl = run(cli, [*lbase, "--json", "--", *extra], senv)
+            check(rl.returncode == 2, f"launch engine rejects {extra} with rc 2 (rc={rl.returncode} out={rl.stdout[:160]})")
+            check(not dump.exists(), f"engine never started for {extra}")
+        rl = run(cli, [*lbase, "--context", "8", "--", "--tokens", "1,2,3,4,5,6,7,8", "--max-new", "4"], senv)
+        check(rl.returncode == 2, "prompt+max-new beyond the context is rejected")
+        rl = run(cli, [*lbase, "--kernel", "xmad", "--", "--tokens", "1,2,3,4", "--max-new", "3"], {**senv, "STRATA_GR_Q8_SM60": "12"})
+        check(rl.returncode == 0, f"one-shot engine launch rc 0 (rc={rl.returncode} err={rl.stderr})")
+        check("output  :" in rl.stdout, "one-shot run is attached: engine output reaches stdout")
+        c = calls()[-1]
+        check(c["strata_env"].get("STRATA_IQ_SM60_IMPL") == "xmad", "launch forwards the kernel selection")
+        check(c["argv"][c["argv"].index("--tokens") + 1] == "1,2,3,4", "launch forwards tokens")
+        rl = run(cli, [*lbase, "--json", "--", "--tokens", "1,2"], {**senv, "STUB_MODE": "crash"})
+        check(rl.returncode == 1, f"engine failure exit status propagates (rc={rl.returncode})")
+        st = run(cli, ["status", "--json"], env)
+        check(json.loads(st.stdout)["running"] is False, "no stale managed instance after a one-shot run")
+        rl = run(cli, [*lbase, "--background", "--foreground", "--", "--serve"], senv)
+        check(rl.returncode == 2, "--foreground and --background are exclusive")
+
         # 10. dry-run validates and prints the plan.
         rd = run(cli, ["benchmark", "--model", str(model), "--tokens", "1,2,3", "--kernel", "xmad", "--dry-run", "--json"], senv)
         check(rd.returncode == 0 and json.loads(rd.stdout)["status"] == "dry_run", "dry-run ok")

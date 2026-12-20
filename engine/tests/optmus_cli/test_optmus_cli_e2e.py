@@ -84,7 +84,7 @@ def main() -> int:
               "config unset resets to default")
 
         # 6. Missing engine binary -> exit code 3
-        rmiss = run(cli, ["launch", "--mode", "engine", "--dry-run"], env)
+        rmiss = run(cli, ["launch", "--mode", "engine", "--dry-run", "--", "--tokens", "1,2"], env)
         check(rmiss.returncode == 3, f"missing engine exits 3 (got {rmiss.returncode}: {rmiss.stderr})")
 
         # 7. Create deterministic stub engine executable
@@ -108,7 +108,7 @@ def main() -> int:
             [
                 "launch", "--mode", "engine", "--engine-bin", str(stub),
                 "--kernel", "hfma2", "--gr-q8", "--half2-prefill", "--dry-run", "--json",
-                "--", "--stats", "--max-new", "8",
+                "--", "--tokens", "1,2,3", "--stats", "--max-new", "8",
             ],
             {**env, "STRATA_IQ_SM60_IMPL": "xmad", "STRATA_KEEP_ME": "yes"},
         )
@@ -123,7 +123,7 @@ def main() -> int:
         # 9. Real managed process lifecycle: launch -> double-launch refused -> status -> logs -> stop --dry-run -> stop
         rl = run(
             cli,
-            ["launch", "--mode", "engine", "--engine-bin", str(stub), "--kernel", "xmad", "--gr-q8", "--json"],
+            ["launch", "--mode", "engine", "--engine-bin", str(stub), "--kernel", "xmad", "--gr-q8", "--json", "--", "--serve"],
             env,
         )
         check(rl.returncode == 0, f"launch rc 0 (stderr={rl.stderr})")
@@ -131,7 +131,7 @@ def main() -> int:
         check(pid > 1, "launched valid pid")
 
         # Double launch refused with rc 4
-        rl2 = run(cli, ["launch", "--mode", "engine", "--engine-bin", str(stub), "--json"], env)
+        rl2 = run(cli, ["launch", "--mode", "engine", "--engine-bin", str(stub), "--json", "--", "--serve"], env)
         check(rl2.returncode == 4, f"double launch refused with rc 4 (got {rl2.returncode})")
 
         # Status verifies running
