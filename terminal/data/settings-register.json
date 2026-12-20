@@ -2190,6 +2190,36 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_ATTN_SM60_HFMA2",
+   "backends": [
+    "cuda"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/qsa_attn_sm60.cuh",
+     "line": 503,
+     "backend": "cuda",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/CLI-OPTMUS.md:67"
+   ],
+   "status": "opt-in",
+   "owner": "p100-sm60",
+   "note": "P100 (sm_60) port: opt-in switch, unset = stock behaviour; not validated on a physical Tesla P100",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_ATTN_V3",
    "backends": [
     "cuda-hip"
@@ -8087,6 +8117,72 @@
    "status": "default",
    "owner": "core",
    "note": "[auto] on unless set to 0 (src/core/dflash2.cpp:524)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_DF2_HEAD_Q4",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/dflash2.cpp",
+     "line": 919,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/core/dflash2.cpp",
+     "line": 950,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/CLI-OPTMUS.md:75"
+   ],
+   "status": "opt-in",
+   "owner": "p100-sm60",
+   "note": "P100 (sm_60) port: opt-in switch, unset = stock behaviour; not validated on a physical Tesla P100",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_DF2_HFMA2",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/dflash2.cu",
+     "line": 3605,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/CLI-OPTMUS.md:74"
+   ],
+   "status": "opt-in",
+   "owner": "p100-sm60",
+   "note": "P100 (sm_60) port: opt-in switch, unset = stock behaviour; not validated on a physical Tesla P100",
    "retire_after": "",
    "retired_in": ""
   },
@@ -15785,6 +15881,37 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_GR_Q8_SM60",
+   "backends": [
+    "cuda"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/fused_gr.cu",
+     "line": 10988,
+     "backend": "cuda",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/CLI-OPTMUS.md:70",
+    "README.md:38"
+   ],
+   "status": "opt-in",
+   "owner": "p100-sm60",
+   "note": "P100 (sm_60) port: opt-in switch, unset = stock behaviour; not validated on a physical Tesla P100",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_GR_Q8_UP_COLS",
    "backends": [
     "cuda-hip"
@@ -19236,6 +19363,64 @@
    "status": "opt-in",
    "owner": "kernels/cuda",
    "note": "[reviewed] Opt-in wide-window LM head GEMM dispatch path on sm_80+; set =1 to enable. [engine/src/kernels/cuda/dense_i8_tc.cu:2191]",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_HGEMM_CHECK",
+   "backends": [
+    "cuda"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/prefill/gemm.cu",
+     "line": 1246,
+     "backend": "cuda",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "research",
+   "owner": "p100-sm60",
+   "note": "[auto] P100 (sm_60) port: check/diagnostic switch",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_HGEMM_SM60",
+   "backends": [
+    "cuda"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/prefill/gemm.cu",
+     "line": 1237,
+     "backend": "cuda",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/CLI-OPTMUS.md:66"
+   ],
+   "status": "opt-in",
+   "owner": "p100-sm60",
+   "note": "P100 (sm_60) port: opt-in switch, unset = stock behaviour; not validated on a physical Tesla P100",
    "retire_after": "",
    "retired_in": ""
   },
@@ -37316,6 +37501,107 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_IQ_SM60_IMPL",
+   "backends": [
+    "cuda",
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/iq_kernels.cu",
+     "line": 9632,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/kernels/cuda/kq_expert_sm60.cuh",
+     "line": 161,
+     "backend": "cuda",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/CLI-OPTMUS.md:60",
+    "docs/CLI-OPTMUS.md:61",
+    "README.md:27"
+   ],
+   "status": "opt-in",
+   "owner": "p100-sm60",
+   "note": "P100 (sm_60) port: opt-in switch, unset = stock behaviour; not validated on a physical Tesla P100",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_IQ_SM60_SMEM_GRID",
+   "backends": [
+    "cuda"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/kq_expert_sm60.cuh",
+     "line": 199,
+     "backend": "cuda",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/CLI-OPTMUS.md:62",
+    "README.md:27"
+   ],
+   "status": "opt-in",
+   "owner": "p100-sm60",
+   "note": "P100 (sm_60) port: opt-in switch, unset = stock behaviour; not validated on a physical Tesla P100",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_IQ_SM60_SMEM_SIGNS",
+   "backends": [
+    "cuda"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/kq_expert_sm60.cuh",
+     "line": 219,
+     "backend": "cuda",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/CLI-OPTMUS.md:63",
+    "README.md:27"
+   ],
+   "status": "opt-in",
+   "owner": "p100-sm60",
+   "note": "P100 (sm_60) port: opt-in switch, unset = stock behaviour; not validated on a physical Tesla P100",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_IQ_STAGE_GRID",
    "backends": [
     "cuda-hip",
@@ -50050,6 +50336,37 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_MTP_HC_Q8",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/mtp.cpp",
+     "line": 550,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/CLI-OPTMUS.md:71",
+    "README.md:40"
+   ],
+   "status": "opt-in",
+   "owner": "p100-sm60",
+   "note": "P100 (sm_60) port: opt-in switch, unset = stock behaviour; not validated on a physical Tesla P100",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_MTP_HIP_PRIO",
    "backends": [
     "cuda-hip"
@@ -50186,6 +50503,67 @@
    "status": "default",
    "owner": "kernels/verify_parity.cpp",
    "note": "[auto] on unless set to 0 (src/kernels/verify_parity.cpp:132)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_MTP_PENALTY",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/core/coupled_draft.hpp",
+     "line": 88,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/CLI-OPTMUS.md:72",
+    "README.md:41"
+   ],
+   "status": "opt-in",
+   "owner": "p100-sm60",
+   "note": "P100 (sm_60) port: opt-in switch, unset = stock behaviour; not validated on a physical Tesla P100",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_MTP_PENALTY_TEMP",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/core/coupled_draft.hpp",
+     "line": 97,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "float",
+   "default_state": null,
+   "code_default": "0.0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/CLI-OPTMUS.md:73"
+   ],
+   "status": "opt-in",
+   "owner": "p100-sm60",
+   "note": "P100 (sm_60) port: opt-in switch, unset = stock behaviour; not validated on a physical Tesla P100",
    "retire_after": "",
    "retired_in": ""
   },
@@ -50735,6 +51113,202 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_NC_BF16_AS_F16",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk_p100/nc_engine.cu",
+     "line": 761,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "1",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "unsure",
+   "owner": "nemochonk-p100",
+   "note": "[auto] NemoChonk P100 tuning knob added by the P100 port; not classified yet (needs review against docs/NEMOCHONK_P100)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_COLD_CPU_BASE_US",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk_p100/nc_engine.cu",
+     "line": 3270,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "float",
+   "default_state": null,
+   "code_default": "40.0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "unsure",
+   "owner": "nemochonk-p100",
+   "note": "[auto] NemoChonk P100 tuning knob added by the P100 port; not classified yet (needs review against docs/NEMOCHONK_P100)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_COLD_CPU_TOK_US",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk_p100/nc_engine.cu",
+     "line": 3274,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "float",
+   "default_state": null,
+   "code_default": "8.0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "unsure",
+   "owner": "nemochonk-p100",
+   "note": "[auto] NemoChonk P100 tuning knob added by the P100 port; not classified yet (needs review against docs/NEMOCHONK_P100)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_COLD_DMA_US",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk_p100/nc_engine.cu",
+     "line": 3266,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "float",
+   "default_state": null,
+   "code_default": "320.0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "unsure",
+   "owner": "nemochonk-p100",
+   "note": "[auto] NemoChonk P100 tuning knob added by the P100 port; not classified yet (needs review against docs/NEMOCHONK_P100)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_CPU_Q8",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk_p100/nc_cpu_mxfp4.cpp",
+     "line": 790,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "1",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "unsure",
+   "owner": "nemochonk-p100",
+   "note": "[auto] NemoChonk P100 tuning knob added by the P100 port; not classified yet (needs review against docs/NEMOCHONK_P100)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_CPU_SPARSE_W2",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk_p100/nc_engine.cu",
+     "line": 2585,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "unsure",
+   "owner": "nemochonk-p100",
+   "note": "[auto] NemoChonk P100 tuning knob added by the P100 port; not classified yet (needs review against docs/NEMOCHONK_P100)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_CPU_SPARSITY_STAT",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk_p100/nc_cpu_mxfp4.cpp",
+     "line": 1637,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "research",
+   "owner": "nemochonk-p100",
+   "note": "[auto] NemoChonk P100 diagnostic / trace switch, not documented for users",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_NC_CUDA_GRAPH",
    "backends": [
     "cuda-hip"
@@ -50768,6 +51342,108 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_NC_DECODE_PCIE_FRAC",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk_p100/nc_engine.cu",
+     "line": 3281,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "float",
+   "default_state": null,
+   "code_default": "0.0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "unsure",
+   "owner": "nemochonk-p100",
+   "note": "[auto] NemoChonk P100 tuning knob added by the P100 port; not classified yet (needs review against docs/NEMOCHONK_P100)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_DECODE_PROF",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk_p100/nc_engine.cu",
+     "line": 5371,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/nemochonk_p100/nc_engine.cu",
+     "line": 6194,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/nemochonk_p100/nc_engine.cu",
+     "line": 6310,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "research",
+   "owner": "nemochonk-p100",
+   "note": "[auto] NemoChonk P100 diagnostic / trace switch, not documented for users",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_DRAFT_VOCAB",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk_p100/nc_engine.cu",
+     "line": 4550,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/nemochonk_p100/nc_engine.cu",
+     "line": 4550,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "string",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "unsure",
+   "owner": "nemochonk-p100",
+   "note": "[auto] NemoChonk P100 tuning knob added by the P100 port; not classified yet (needs review against docs/NEMOCHONK_P100)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_NC_GDP_WY_MIN_T",
    "backends": [
     "cuda-hip"
@@ -50797,6 +51473,478 @@
    "status": "research",
    "owner": "",
    "note": "NemoChonk engine: the prompt length from which the chunked WY form of the GDP scan is used instead of the sequential one; a tuning knob, no person sets it.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_HGEMM_SM60",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk_p100/nc_kernels.cu",
+     "line": 41,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/nemochonk_p100/nc_kquant_kernels.cu",
+     "line": 1957,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "1",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "unsure",
+   "owner": "nemochonk-p100",
+   "note": "[auto] NemoChonk P100 tuning knob added by the P100 port; not classified yet (needs review against docs/NEMOCHONK_P100)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_MOE_HGEMM_MIN",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk_p100/nc_engine.cu",
+     "line": 3257,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "8",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "unsure",
+   "owner": "nemochonk-p100",
+   "note": "[auto] NemoChonk P100 tuning knob added by the P100 port; not classified yet (needs review against docs/NEMOCHONK_P100)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_MTP_DRAFT_VOCAB",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk_p100/nc_engine.cu",
+     "line": 5792,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/nemochonk_p100/nc_engine.cu",
+     "line": 6191,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "unsure",
+   "owner": "nemochonk-p100",
+   "note": "[auto] NemoChonk P100 tuning knob added by the P100 port; not classified yet (needs review against docs/NEMOCHONK_P100)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_OUTPUT_Q8",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk_p100/nc_engine.cu",
+     "line": 4512,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/nemochonk_p100/nc_engine.cu",
+     "line": 4512,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "unsure",
+   "owner": "nemochonk-p100",
+   "note": "[auto] NemoChonk P100 tuning knob added by the P100 port; not classified yet (needs review against docs/NEMOCHONK_P100)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_PIN_HOST_ARENA",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk_p100/nc_engine.cu",
+     "line": 770,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "1",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "unsure",
+   "owner": "nemochonk-p100",
+   "note": "[auto] NemoChonk P100 tuning knob added by the P100 port; not classified yet (needs review against docs/NEMOCHONK_P100)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_PROF",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk_p100/nc_engine.cu",
+     "line": 5370,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "research",
+   "owner": "nemochonk-p100",
+   "note": "[auto] NemoChonk P100 diagnostic / trace switch, not documented for users",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_PROMO_MAX_PER_STEP",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk_p100/nc_engine.cu",
+     "line": 5373,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "4",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "unsure",
+   "owner": "nemochonk-p100",
+   "note": "[auto] NemoChonk P100 tuning knob added by the P100 port; not classified yet (needs review against docs/NEMOCHONK_P100)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_Q8_PLANAR",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk_p100/nc_engine.cu",
+     "line": 1851,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "1",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "unsure",
+   "owner": "nemochonk-p100",
+   "note": "[auto] NemoChonk P100 tuning knob added by the P100 port; not classified yet (needs review against docs/NEMOCHONK_P100)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_Q8_W8A16",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk_p100/nc_kquant_kernels.cu",
+     "line": 1965,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "unsure",
+   "owner": "nemochonk-p100",
+   "note": "[auto] NemoChonk P100 tuning knob added by the P100 port; not classified yet (needs review against docs/NEMOCHONK_P100)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_ROUTER_F16",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk_p100/nc_engine.cu",
+     "line": 2120,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "unsure",
+   "owner": "nemochonk-p100",
+   "note": "[auto] NemoChonk P100 tuning knob added by the P100 port; not classified yet (needs review against docs/NEMOCHONK_P100)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_STAGE_COLD_MIN",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk_p100/nc_engine.cu",
+     "line": 3262,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "-1",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "unsure",
+   "owner": "nemochonk-p100",
+   "note": "[auto] NemoChonk P100 tuning knob added by the P100 port; not classified yet (needs review against docs/NEMOCHONK_P100)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_TRACE",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk_p100/nc_engine.cu",
+     "line": 2925,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/nemochonk_p100/nc_engine.cu",
+     "line": 5460,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "research",
+   "owner": "nemochonk-p100",
+   "note": "[auto] NemoChonk P100 diagnostic / trace switch, not documented for users",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_TRUNK_Q4",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk_p100/nc_engine.cu",
+     "line": 1803,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "unsure",
+   "owner": "nemochonk-p100",
+   "note": "[auto] NemoChonk P100 tuning knob added by the P100 port; not classified yet (needs review against docs/NEMOCHONK_P100)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_TRUNK_Q4_PROTECT_EDGES",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk_p100/nc_engine.cu",
+     "line": 1815,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "2",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "unsure",
+   "owner": "nemochonk-p100",
+   "note": "[auto] NemoChonk P100 tuning knob added by the P100 port; not classified yet (needs review against docs/NEMOCHONK_P100)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_TRUNK_Q8",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk_p100/nc_engine.cu",
+     "line": 1759,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "unsure",
+   "owner": "nemochonk-p100",
+   "note": "[auto] NemoChonk P100 tuning knob added by the P100 port; not classified yet (needs review against docs/NEMOCHONK_P100)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NC_TRUNK_Q8_PROTECT_EDGES",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/nemochonk_p100/nc_engine.cu",
+     "line": 1764,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "1",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "unsure",
+   "owner": "nemochonk-p100",
+   "note": "[auto] NemoChonk P100 tuning knob added by the P100 port; not classified yet (needs review against docs/NEMOCHONK_P100)",
    "retire_after": "",
    "retired_in": ""
   },
@@ -52352,6 +53500,37 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_NVFP4_AVX2_PACKED",
+   "backends": [
+    "cpu"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cpu/nvfp4_avx2.cpp",
+     "line": 168,
+     "backend": "cpu",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/CLI-OPTMUS.md:77",
+    "README.md:45"
+   ],
+   "status": "opt-in",
+   "owner": "p100-sm60",
+   "note": "P100 (sm_60) port: opt-in switch, unset = stock behaviour; not validated on a physical Tesla P100",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_NVFP4_DEC_SM120",
    "backends": [
     "cuda"
@@ -52492,6 +53671,37 @@
    "status": "default",
    "owner": "kernels/cpu",
    "note": "[auto] tunable with a built-in default 2048 (src/kernels/cpu/nvfp4_avx2.cpp:51)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NVFP4_SM60",
+   "backends": [
+    "cuda"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/kq_expert_sm60.cuh",
+     "line": 173,
+     "backend": "cuda",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/CLI-OPTMUS.md:76",
+    "README.md:47"
+   ],
+   "status": "opt-in",
+   "owner": "p100-sm60",
+   "note": "P100 (sm_60) port: opt-in switch, unset = stock behaviour; not validated on a physical Tesla P100",
    "retire_after": "",
    "retired_in": ""
   },
@@ -52921,6 +54131,37 @@
    "status": "opt-in",
    "owner": "program",
    "note": "[auto] documented for users (docs/DETAILS.md:1090)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_P100_PREFILL_FAST",
+   "backends": [
+    "cuda"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/nv_defaults.cpp",
+     "line": 307,
+     "backend": "cuda",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/CLI-OPTMUS.md:64",
+    "README.md:30"
+   ],
+   "status": "opt-in",
+   "owner": "p100-sm60",
+   "note": "P100 (sm_60) port: opt-in switch, unset = stock behaviour; not validated on a physical Tesla P100",
    "retire_after": "",
    "retired_in": ""
   },
@@ -56270,6 +57511,37 @@
    "status": "opt-in",
    "owner": "prefill",
    "note": "[reviewed] Listed among opt-ins checked as off unless set. [gh-sweep-1031/INT-TRIAL2.md:95]",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_PF_H2_SM60",
+   "backends": [
+    "cuda"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/h2_expert_sm60.cu",
+     "line": 472,
+     "backend": "cuda",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/CLI-OPTMUS.md:65",
+    "README.md:31"
+   ],
+   "status": "opt-in",
+   "owner": "p100-sm60",
+   "note": "P100 (sm_60) port: opt-in switch, unset = stock behaviour; not validated on a physical Tesla P100",
    "retire_after": "",
    "retired_in": ""
   },
@@ -70269,6 +71541,37 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_Q8_SM60_HFMA2",
+   "backends": [
+    "cuda"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/q8_sm60.cuh",
+     "line": 305,
+     "backend": "cuda",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/CLI-OPTMUS.md:69",
+    "README.md:37"
+   ],
+   "status": "opt-in",
+   "owner": "p100-sm60",
+   "note": "P100 (sm_60) port: opt-in switch, unset = stock behaviour; not validated on a physical Tesla P100",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_Q8_SMEM",
    "backends": [
     "cuda-hip"
@@ -80864,6 +82167,36 @@
    "status": "research",
    "owner": "kernels/qsa_select_long_parity.cpp",
    "note": "[reviewed] Used with TOPK_MULTI in a parity test. [src/kernels/qsa_select_long_parity.cpp:6]",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_SCORES_DX_HFMA2",
+   "backends": [
+    "cuda"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/qsa_select.cu",
+     "line": 5289,
+     "backend": "cuda",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/CLI-OPTMUS.md:68"
+   ],
+   "status": "opt-in",
+   "owner": "p100-sm60",
+   "note": "P100 (sm_60) port: opt-in switch, unset = stock behaviour; not validated on a physical Tesla P100",
    "retire_after": "",
    "retired_in": ""
   },
