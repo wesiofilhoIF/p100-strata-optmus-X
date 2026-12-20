@@ -71,6 +71,20 @@
       }
     },
     {
+      "name": "p100-optmus-cpu-san",
+      "displayName": "P100 Optmus X CPU-only with AddressSanitizer + UBSan",
+      "description": "CPU-only build of the CLI and every CPU test with -fsanitize=address,undefined (UB aborts the test: -fno-sanitize-recover). RelWithDebInfo so stack traces carry line numbers. No GPU, no model. Build with -j2..4: instrumented compiles use more RAM.",
+      "inherits": "p100-optmus-cpu",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_C_FLAGS": "-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer",
+        "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer",
+        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined",
+        "CMAKE_SHARED_LINKER_FLAGS": "-fsanitize=address,undefined"
+      }
+    },
+    {
       "name": "p100-sm60",
       "displayName": "Tesla P100 (sm_60 / GP100) CUDA 12.8 + q4_lite",
       "description": "Configures P100 Strata Optmus X for Tesla P100 (sm_60) using CUDA 12.8 and g++-14 (CUDA 13+ dropped sm_60).",
@@ -102,7 +116,12 @@
       "name": "p100-optmus-cpu",
       "configurePreset": "p100-optmus-cpu",
       "targets": ["strata-optmus", "strata-gguf", "strata_optmus_cli_test"],
-      "jobs": 0
+      "jobs": 4
+    },
+    {
+      "name": "p100-optmus-cpu-san",
+      "configurePreset": "p100-optmus-cpu-san",
+      "jobs": 2
     },
     {
       "name": "p100-sm60",
@@ -129,6 +148,16 @@
       "output": { "outputOnFailure": true, "shortProgress": true },
       "execution": { "timeout": 120, "noTestsAction": "error", "jobs": 2 },
       "filter": { "include": { "name": "^strata_optmus_" } }
+    },
+    {
+      "name": "p100-optmus-cpu-san",
+      "configurePreset": "p100-optmus-cpu-san",
+      "output": { "outputOnFailure": true, "shortProgress": true },
+      "execution": { "timeout": 300, "noTestsAction": "error", "jobs": 2 },
+      "environment": {
+        "ASAN_OPTIONS": "detect_leaks=1:abort_on_error=0:strict_string_checks=1:detect_stack_use_after_return=1",
+        "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1"
+      }
     },
     {
       "name": "p100-sm60",
