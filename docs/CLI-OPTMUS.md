@@ -164,3 +164,32 @@ strata-optmus status --json
 strata-optmus logs --lines 50
 strata-optmus stop
 ```
+
+---
+
+## CMake Presets
+
+Defined in `engine/CMakePresets.json`:
+
+- `p100-optmus-cpu`: CPU-only native CLI (`strata-optmus`), `strata-gguf`, and offline tests (`ctest --preset p100-optmus-cpu`).
+- `p100-sm60`: CUDA 12.8 + `g++-14` + `sm_60` + `q4_lite` (`cmake --preset p100-sm60 && cmake --build --preset p100-sm60`).
+
+---
+
+## Day-1 P100 Parity Matrix (`tools/p100_parity_matrix.py`)
+
+When validating FP16/`HFMA2`/`XMAD` switches on a physical Tesla P100, run the parity matrix to compare each isolated opt-in switch against the clean baseline (checks exact output hash, NaN/Inf, and optional `--dump-logits` tolerance):
+
+```bash
+# List all matrix cases or preview without executing
+python3 tools/p100_parity_matrix.py --list-cases
+python3 tools/p100_parity_matrix.py --dry-run --json
+
+# Run on physical Tesla P100
+python3 tools/p100_parity_matrix.py \
+  --engine strata-optmus-engine \
+  --model /path/to/Qwen4-35B-A3B-IQ3_XXS-00001-of-00002.gguf \
+  --tokens "1,2,3,4" --max-new 16 --kv int8 \
+  --dump-logits --logit-tol 1e-2 \
+  --json-out parity.json --markdown-out parity.md
+```
