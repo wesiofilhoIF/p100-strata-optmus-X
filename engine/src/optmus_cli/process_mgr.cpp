@@ -1,0 +1,474 @@
+#include "process_mgr.hpp"
+#include "json_util.hpp"
+#include "xdg_paths.hpp"
+
+#include <cerrno>
+#include <chrono>
+#include <csignal>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <fcntl.h>
+#include <filesystem>
+#include <sstream>
+#include <sys/wait.h>
+#include <thread>
+#include <unistd.h>
+
+namespace strata::optmus {
+
+namespace {
+
+volatile sig_atomic_t g_child_pid = -1;
+
+void forward_signal_handler(int sig) {
+    pid_t p = static_cast<pid_t>(g_child_pid);
+    if (p > 1) ::kill(p, sig);
+}
+
+bool cmdline_matches_state(const std::vector<std::string>& cmdline, const InstanceState& st) {
+    if (cmdline.empty()) return false;
+    const std::string exe_base = std::filesystem::path(st.executable).filename().string();
+    const std::string eng_base = std::filesystem::path(st.engine_bin).filename().string();
+    for (const auto& arg : cmdline) {
+        if (!st.signature.empty() && arg.find(st.signature) != std::string::npos) return true;
+        if (!st.executable.empty() && arg == st.executable) return true;
+        if (!st.engine_bin.empty() && arg == st.engine_bin) return true;
+        if (!exe_base.empty() && std::filesystem::path(arg).filename().string() == exe_base) return true;
+        if (!eng_base.empty() && std::filesystem::path(arg).filename().string() == eng_base) return true;
+    }
+    return false;
+}
+
+bool pid_alive(pid_t pid) {
+    if (pid <= 1) return false;
+    if (::kill(pid, 0) == 0) return true;
+    return errno == EPERM;
+}
+
+}  // namespace
+
+bool parse_proc_stat_starttime(const std::string& stat_line, std::string& starttime_out) {
+    // Field 2 is (comm) which may contain spaces or ')'. Split at the LAST ')'.
+    size_t close_paren = stat_line.rfind(')');
+    if (close_paren == std::string::npos || close_paren + 2 >= stat_line.size()) return false;
+    std::istringstream iss(stat_line.substr(close_paren + 2));
+    std::string tok;
+    // After ') ', first token is field 3 (state); field 22 (starttime) is index 19 (0-based).
+    for (int i = 0; i <= 19; ++i) {
+        if (!(iss >> tok)) return false;
+    }
+    starttime_out = tok;
+    return !starttime_out.empty();
+}
+
+std::string read_proc_starttime(pid_t pid) {
+    if (pid <= 0) return {};
+    std::string text, err;
+    if (!read_text_file("/proc/" + std::to_string(static_cast<long long>(pid)) + "/stat", text, err)) return {};
+    std::string st;
+    if (!parse_proc_stat_starttime(text, st)) return {};
+    return st;
+}
+
+std::vector<std::string> read_proc_cmdline(pid_t pid) {
+    std::vector<std::string> out;
+    if (pid <= 0) return out;
+    std::string raw, err;
+    if (!read_text_file("/proc/" + std::to_string(static_cast<long long>(pid)) + "/cmdline", raw, err)) return out;
+    size_t start = 0;
+    while (start < raw.size()) {
+        size_t nul = raw.find('\0', start);
+        if (nul == std::string::npos) {
+            out.push_back(raw.substr(start));
+            break;
+        }
+        if (nul > start) out.push_back(raw.substr(start, nul - start));
+        start = nul + 1;
+    }
+    return out;
+}
+
+int64_t read_proc_rss_kib(pid_t pid) {
+    if (pid <= 0) return 0;
+    std::string text, err;
+    if (!read_text_file("/proc/" + std::to_string(static_cast<long long>(pid)) + "/status", text, err)) return 0;
+    std::istringstream iss(text);
+    std::string line;
+    while (std::getline(iss, line)) {
+        if (line.rfind("VmRSS:", 0) == 0) {
+            size_t i = 6;
+            while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) ++i;
+            return std::strtoll(line.c_str() + i, nullptr, 10);
+        }
+    }
+    return 0;
+}
+
+std::string current_iso_utc() {
+    std::time_t now = std::time(nullptr);
+    struct tm tmbuf {};
+    gmtime_r(&now, &tmbuf);
+    char buf[32];
+    std::strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &tmbuf);
+    return std::string(buf);
+}
+
+std::string serialize_instance_state(const InstanceState& st) {
+    JsonBuilder jb;
+    jb.begin_object();
+    jb.field_int("pid", st.pid);
+    jb.field_str("starttime_ticks", st.starttime_ticks);
+    jb.field_str("mode", st.mode);
+    jb.field_str("profile", st.profile);
+    jb.field_str("executable", st.executable);
+    jb.field_str("engine_bin", st.engine_bin);
+    jb.field_str("host", st.host);
+    jb.field_int("port", st.port);
+    jb.field_str("model_path", st.model_path);
+    jb.field_str("kernel_mode", st.kernel_mode);
+    jb.field_str("log_file", st.log_file);
+    jb.field_str("runconfig_file", st.runconfig_file);
+    jb.field_str("started_at_iso", st.started_at_iso);
+    jb.field_str("signature", st.signature);
+    jb.end_object();
+    return jb.str() + "\n";
+}
+
+bool parse_instance_state(const std::string& json_text, InstanceState& out, std::string& err) {
+    FlatJsonObject obj;
+    if (!parse_flat_json_object(json_text, obj, err)) return false;
+    out = InstanceState{};
+    out.pid = obj.get_int("pid", 0);
+    out.starttime_ticks = obj.get_str("starttime_ticks");
+    out.mode = obj.get_str("mode");
+    out.profile = obj.get_str("profile");
+    out.executable = obj.get_str("executable");
+    out.engine_bin = obj.get_str("engine_bin");
+    out.host = obj.get_str("host");
+    out.port = static_cast<int>(obj.get_int("port", 0));
+    out.model_path = obj.get_str("model_path");
+    out.kernel_mode = obj.get_str("kernel_mode");
+    out.log_file = obj.get_str("log_file");
+    out.runconfig_file = obj.get_str("runconfig_file");
+    out.started_at_iso = obj.get_str("started_at_iso");
+    out.signature = obj.get_str("signature");
+    return true;
+}
+
+bool load_instance_state(const std::string& path, InstanceState& out, bool& existed, std::string& err) {
+    out = InstanceState{};
+    existed = file_exists(path);
+    if (!existed) return true;
+    std::string text;
+    if (!read_text_file(path, text, err)) return false;
+    return parse_instance_state(text, out, err);
+}
+
+VerifyStatus verify_managed_instance(const InstanceState& st, std::string& detail_out) {
+    if (st.pid <= 1) {
+        detail_out = "invalid PID in instance state";
+        return VerifyStatus::NotRunning;
+    }
+    const pid_t pid = static_cast<pid_t>(st.pid);
+    if (!pid_alive(pid)) {
+        detail_out = "process " + std::to_string(st.pid) + " is not running";
+        return VerifyStatus::NotRunning;
+    }
+    const std::string cur_start = read_proc_starttime(pid);
+    if (cur_start.empty()) {
+        detail_out = "cannot read /proc/" + std::to_string(st.pid) + "/stat";
+        return VerifyStatus::IdentityMismatch;
+    }
+    if (!st.starttime_ticks.empty() && cur_start != st.starttime_ticks) {
+        detail_out = "PID " + std::to_string(st.pid) + " was reused by another process (starttime mismatch)";
+        return VerifyStatus::StalePidReused;
+    }
+    const auto cmdline = read_proc_cmdline(pid);
+    if (!cmdline_matches_state(cmdline, st)) {
+        detail_out = "PID " + std::to_string(st.pid) + " command line does not match managed Optmus instance";
+        return VerifyStatus::IdentityMismatch;
+    }
+    detail_out = "verified running instance (PID " + std::to_string(st.pid) + ")";
+    return VerifyStatus::RunningVerified;
+}
+
+ExitCode launch_managed(const LaunchSpec& spec,
+                        const XdgPaths& xdg,
+                        bool foreground,
+                        bool dry_run,
+                        InstanceState& out_state,
+                        std::string& err) {
+    out_state = InstanceState{};
+
+    // Check existing state first
+    InstanceState existing;
+    bool existed = false;
+    std::string load_err;
+    if (load_instance_state(xdg.state_file, existing, existed, load_err) && existed) {
+        std::string vdetail;
+        VerifyStatus vs = verify_managed_instance(existing, vdetail);
+        if (vs == VerifyStatus::RunningVerified) {
+            err = "a managed strata-optmus instance is already running (PID " + std::to_string(existing.pid) +
+                  "). Run 'strata-optmus stop' first.";
+            return ExitCode::ProcessStateError;
+        }
+        if (vs == VerifyStatus::IdentityMismatch) {
+            err = "existing state file points to an unverified live process (" + vdetail +
+                  "). Refusing to overwrite automatically; inspect " + xdg.state_file;
+            return ExitCode::ProcessStateError;
+        }
+        if (!dry_run) {
+            std::string rm_err;
+            remove_file_if_exists(xdg.state_file, rm_err);
+        }
+    }
+
+    if (dry_run) {
+        out_state.mode = spec.mode;
+        out_state.profile = spec.profile;
+        out_state.executable = spec.executable;
+        out_state.engine_bin = spec.engine_bin;
+        out_state.host = spec.host;
+        out_state.port = spec.port;
+        out_state.model_path = spec.model_path;
+        out_state.kernel_mode = spec.kernel_mode;
+        out_state.log_file = xdg.log_file;
+        out_state.runconfig_file = spec.write_runconfig ? spec.runconfig_path : "";
+        out_state.signature = spec.signature;
+        return ExitCode::Ok;
+    }
+
+    if (!ensure_parent_dir(xdg.log_file, err)) return ExitCode::RuntimeError;
+    if (!ensure_parent_dir(xdg.state_file, err)) return ExitCode::RuntimeError;
+
+    if (spec.write_runconfig) {
+        if (!write_file_atomic(spec.runconfig_path, spec.runconfig_json, err)) {
+            return ExitCode::RuntimeError;
+        }
+    }
+
+    int log_fd = -1;
+    if (!foreground) {
+        log_fd = ::open(xdg.log_file.c_str(), O_CREAT | O_APPEND | O_WRONLY | O_CLOEXEC, 0644);
+        if (log_fd < 0) {
+            err = "cannot open log file '" + xdg.log_file + "': " + std::strerror(errno);
+            return ExitCode::RuntimeError;
+        }
+    }
+
+    pid_t pid = ::fork();
+    if (pid < 0) {
+        err = std::string("fork failed: ") + std::strerror(errno);
+        if (log_fd >= 0) ::close(log_fd);
+        return ExitCode::RuntimeError;
+    }
+    if (pid == 0) {
+        if (!foreground) {
+            ::setsid();
+            int devnull = ::open("/dev/null", O_RDONLY);
+            if (devnull >= 0) {
+                ::dup2(devnull, STDIN_FILENO);
+                ::close(devnull);
+            }
+            ::dup2(log_fd, STDOUT_FILENO);
+            ::dup2(log_fd, STDERR_FILENO);
+            ::close(log_fd);
+        }
+        for (const auto& uk : spec.unset_env) ::unsetenv(uk.c_str());
+        for (const auto& kv : spec.env) ::setenv(kv.first.c_str(), kv.second.c_str(), 1);
+        std::vector<char*> cargv;
+        cargv.reserve(spec.argv.size() + 1);
+        for (const auto& a : spec.argv) cargv.push_back(const_cast<char*>(a.c_str()));
+        cargv.push_back(nullptr);
+        ::execvp(cargv[0], cargv.data());
+        ::dprintf(STDERR_FILENO, "strata-optmus: exec failed for '%s': %s\n", cargv[0], std::strerror(errno));
+        _exit(127);
+    }
+
+    if (log_fd >= 0) ::close(log_fd);
+
+    InstanceState st;
+    st.pid = static_cast<int64_t>(pid);
+    st.starttime_ticks = read_proc_starttime(pid);
+    st.mode = spec.mode;
+    st.profile = spec.profile;
+    st.executable = spec.executable;
+    st.engine_bin = spec.engine_bin;
+    st.host = spec.host;
+    st.port = spec.port;
+    st.model_path = spec.model_path;
+    st.kernel_mode = spec.kernel_mode;
+    st.log_file = foreground ? "" : xdg.log_file;
+    st.runconfig_file = spec.write_runconfig ? spec.runconfig_path : "";
+    st.started_at_iso = current_iso_utc();
+    st.signature = spec.signature;
+
+    if (!write_file_atomic(xdg.state_file, serialize_instance_state(st), err)) {
+        ::kill(pid, SIGTERM);
+        int wst = 0;
+        ::waitpid(pid, &wst, 0);
+        return ExitCode::RuntimeError;
+    }
+
+    if (foreground) {
+        g_child_pid = pid;
+        struct sigaction sa {};
+        sa.sa_handler = forward_signal_handler;
+        sigemptyset(&sa.sa_mask);
+        struct sigaction old_int {}, old_term {};
+        ::sigaction(SIGINT, &sa, &old_int);
+        ::sigaction(SIGTERM, &sa, &old_term);
+
+        int status = 0;
+        while (::waitpid(pid, &status, 0) < 0) {
+            if (errno != EINTR) break;
+        }
+        ::sigaction(SIGINT, &old_int, nullptr);
+        ::sigaction(SIGTERM, &old_term, nullptr);
+        g_child_pid = -1;
+
+        std::string rm_err;
+        remove_file_if_exists(xdg.state_file, rm_err);
+        out_state = st;
+        if (WIFEXITED(status)) {
+            int code = WEXITSTATUS(status);
+            if (code == 0) return ExitCode::Ok;
+            err = "managed process exited with status " + std::to_string(code);
+            return ExitCode::RuntimeError;
+        }
+        err = "managed process terminated by signal";
+        return ExitCode::RuntimeError;
+    }
+
+    // Brief startup health check to catch immediate exec/config failures.
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    int wstatus = 0;
+    pid_t wr = ::waitpid(pid, &wstatus, WNOHANG);
+    if (wr == pid) {
+        std::string rm_err;
+        remove_file_if_exists(xdg.state_file, rm_err);
+        int code = WIFEXITED(wstatus) ? WEXITSTATUS(wstatus) : 128 + WTERMSIG(wstatus);
+        err = "process exited immediately with status " + std::to_string(code) +
+              "; check logs with 'strata-optmus logs' (" + xdg.log_file + ")";
+        return ExitCode::RuntimeError;
+    }
+
+    out_state = st;
+    return ExitCode::Ok;
+}
+
+ExitCode stop_managed(const XdgPaths& xdg,
+                      int timeout_sec,
+                      bool force,
+                      bool dry_run,
+                      StopResult& out_res,
+                      std::string& err) {
+    out_res = StopResult{};
+    out_res.dry_run = dry_run;
+
+    InstanceState st;
+    bool existed = false;
+    if (!load_instance_state(xdg.state_file, st, existed, err)) {
+        return ExitCode::ProcessStateError;
+    }
+    if (!existed) {
+        err = "no managed strata-optmus instance state found (" + xdg.state_file + ")";
+        return ExitCode::ProcessStateError;
+    }
+
+    out_res.pid = st.pid;
+    std::string detail;
+    VerifyStatus vs = verify_managed_instance(st, detail);
+
+    if (vs == VerifyStatus::NotRunning || vs == VerifyStatus::StalePidReused) {
+        out_res.stale_cleaned = true;
+        out_res.message = (vs == VerifyStatus::StalePidReused)
+                              ? ("stale state detected (PID reused by another process); no signal sent" +
+                                 std::string(dry_run ? " (dry-run: state file kept)" : "; removed stale state file"))
+                              : ("process already exited" +
+                                 std::string(dry_run ? " (dry-run: state file kept)" : "; removed stale state file"));
+        if (!dry_run) {
+            std::string rm_err;
+            remove_file_if_exists(xdg.state_file, rm_err);
+        }
+        return ExitCode::Ok;
+    }
+
+    if (vs == VerifyStatus::IdentityMismatch) {
+        out_res.refused = true;
+        out_res.message = "refusing to signal unverified PID " + std::to_string(st.pid) + ": " + detail;
+        err = out_res.message;
+        return ExitCode::ProcessStateError;
+    }
+
+    if (dry_run) {
+        out_res.message = "dry-run: would send SIGTERM to verified PID " + std::to_string(st.pid) +
+                          " (" + st.executable + ")";
+        return ExitCode::Ok;
+    }
+
+    const pid_t pid = static_cast<pid_t>(st.pid);
+    if (::kill(pid, SIGTERM) != 0) {
+        if (errno == ESRCH) {
+            std::string rm_err;
+            remove_file_if_exists(xdg.state_file, rm_err);
+            out_res.stale_cleaned = true;
+            out_res.message = "process exited before SIGTERM; removed stale state file";
+            return ExitCode::Ok;
+        }
+        err = "failed sending SIGTERM to PID " + std::to_string(st.pid) + ": " + std::strerror(errno);
+        return ExitCode::RuntimeError;
+    }
+
+    const int max_ms = std::max(1, timeout_sec) * 1000;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(max_ms);
+    bool gone = false;
+    while (std::chrono::steady_clock::now() < deadline) {
+        int wst = 0;
+        ::waitpid(pid, &wst, WNOHANG);
+        if (!pid_alive(pid)) {
+            gone = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+
+    if (!gone && force) {
+        // Re-verify starttime before SIGKILL to prevent killing a reused PID.
+        const std::string cur_start = read_proc_starttime(pid);
+        if (!st.starttime_ticks.empty() && cur_start == st.starttime_ticks) {
+            ::kill(pid, SIGKILL);
+            out_res.used_sigkill = true;
+            for (int i = 0; i < 40; ++i) {
+                int wst = 0;
+                ::waitpid(pid, &wst, WNOHANG);
+                if (!pid_alive(pid)) {
+                    gone = true;
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
+        } else {
+            out_res.refused = true;
+            err = "PID changed identity before SIGKILL; refusing to kill";
+            return ExitCode::ProcessStateError;
+        }
+    }
+
+    if (!gone) {
+        err = "process " + std::to_string(st.pid) + " did not stop within " + std::to_string(timeout_sec) +
+              "s (use --force to send SIGKILL)";
+        return ExitCode::RuntimeError;
+    }
+
+    std::string rm_err;
+    remove_file_if_exists(xdg.state_file, rm_err);
+    out_res.stopped = true;
+    out_res.message = out_res.used_sigkill
+                          ? ("stopped PID " + std::to_string(st.pid) + " with SIGKILL")
+                          : ("stopped PID " + std::to_string(st.pid) + " cleanly");
+    return ExitCode::Ok;
+}
+
+}  // namespace strata::optmus
