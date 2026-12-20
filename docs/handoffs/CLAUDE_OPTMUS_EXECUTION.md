@@ -1,6 +1,6 @@
 # Execução autônoma P100 Strata Optmus X — handoff
 
-> Documento vivo. **Nada foi enviado ao remoto** (sem `git push`, sem force-push, histórico intacto, nenhum arquivo grande removido).
+> Documento vivo. **Push feito a pedido do usuário em 20/12/2026**: `origin/main` foi de `8678e40` para `248fff0` (avanço simples, sem force-push, histórico intacto, nenhum arquivo grande removido). O repositório é **público**. Este arquivo foi atualizado depois, em um commit de documentação seguinte.
 > **Nenhum resultado aqui é medição em hardware.** O host não tem GPU NVIDIA nem Tesla P100: `nvidia-smi` não existe e o
 > `lspci` só mostra uma FirePro W5100 (AMD). Testes com stub provam o encanamento (env, argv, parsing, falhas), não desempenho nem paridade na P100.
 > Última atualização: 20/12/2026, durante a sessão (cota podendo acabar: este arquivo é a fonte de retomada).
@@ -9,7 +9,7 @@
 
 - Repositório local: `/home/wesio/src/p100-research/p100-strata-optmus-X`, branch `main`. Remoto: `wesiofilhoIF/p100-strata-optmus-X`.
 - **Commit inicial:** `8678e400497f4171b039697160bafc6c49736f00` (= `origin/main`, árvore limpa no início, baseline `ctest -R optmus` 4/4).
-- **Commits locais desta execução (todos locais, nada pushed; a lista abaixo é a de código/CI, os `docs(handoff)` intermediários não são listados):**
+- **Commits desta execução (20 no push `8678e40..248fff0`, mais o commit de documentação que atualizou este arquivo; a lista abaixo é a de código/CI, os `docs(handoff)` intermediários não são listados):**
 
 | Commit | Mensagem | Etapa |
 |---|---|---|
@@ -176,13 +176,13 @@ Rastreado: 9846 arquivos, **180,1 MB**; `.git` 58 MB (pack 55,96 MiB, ~23 commit
 - `conversation_heap_test` sob ASan: desligar a quarentena só nesse teste (provado artefato), não globalmente.
 
 ## 12. Como retomar (ordem sugerida)
-1. `git status`; revisar e commitar o que sobrou (`ci(sm60): ...`, este handoff). **Não dar push sem decisão do usuário.**
+1. `git status`; o trabalho já está no `origin/main` (push de 20/12/2026). Novos commits: **não dar push sem decisão do usuário**.
 2. UBSan (5.2): **concluído** para CPU (262/262). Só refazer se tocar em código de quantização/CPU (`ctest --preset p100-optmus-cpu-san`, ~16 min).
 3. Compilação CUDA: **feita** (seção 6). Repetir só se mudar CUDA/CMake: `CUDA_ROOT=/opt/cuda-12.8 JOBS=6 .github/scripts/cuda12_sm60_compile.sh` (**um build por vez**, `/opt/cuda` é 13.5 e NÃO serve; log em arquivo, monitorar swap).
 4. `makepkg` CPU-only e `namcap`: **feitos** (seção 8). Falta o `makepkg` com `STRATA_OPTMUS_CUDA=on` e a decisão do `-march=native`.
 5. (feito) árvore normal reconstruída e 6/6.
 6. Com a **P100 física**: `tools/p100_parity_matrix.py` (calibrar `--logit-tol` com `baseline_repeat`), `strata-optmus benchmark --suite engine` com repetições, amostragem de VRAM (não existe), validar orçamento de memória do Qwen4-35B ISTA e a viabilidade de contexto longo com KV quantizado.
-7. Rodar manualmente no GitHub o job `cuda12-sm60-compile` (e `cpu-sanitizers-full`) depois do push autorizado.
+7. Rodar manualmente no GitHub o job `cuda12-sm60-compile` (e `cpu-sanitizers-full`): *Actions → optmus-ci → Run workflow*. O push já foi feito, então o workflow novo existe no remoto; ele **ainda não rodou em CI** (os jobs automáticos `cli-and-tests`, `sanitizers-cli` e `docs` disparam no push: conferir o resultado deles na aba Actions).
 
 ## 13. ETAPA 10 — Agentes externos
 - **Codex (`delegate_to_codex`, somente leitura): usado com sucesso** na revisão independente do endurecimento de segurança (seção 4). A 1ª tentativa falhou com `ENOENT` porque `~/.npm-global/bin/codex-acp` ainda não existia (foi criado pelo usuário às 20:06, depois); com o usuário autorizando ("Pode usar Codex-acp") a 2ª tentativa funcionou e achou 1 defeito real (alta severidade) + 4 melhorias, todos verificados por mim no código antes de agir. Sem segredos no prompt.
