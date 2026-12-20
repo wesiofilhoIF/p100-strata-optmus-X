@@ -317,6 +317,11 @@ if(STRATA_BUILD_TESTS)
   add_executable(conversation_heap_test src/core/conversation_heap_test.cpp)
   target_include_directories(conversation_heap_test PRIVATE include)
   add_test(NAME conversation_heap_test COMMAND conversation_heap_test)
+  # The test measures how much RSS an evicted 512 MiB conversation returns to the OS. AddressSanitizer parks freed blocks in a quarantine
+  # (256 MB by default), so under -fsanitize=address only ~260 of 512 MiB come back and the test fails although the code is right (it
+  # passes with quarantine_size_mb=0). Disable the quarantine for this test only; other tests keep it. Ignored without ASan.
+  set_tests_properties(conversation_heap_test PROPERTIES ENVIRONMENT
+    "ASAN_OPTIONS=quarantine_size_mb=0:detect_leaks=1:abort_on_error=0:strict_string_checks=1:detect_stack_use_after_return=1")
   # the residency entries past what the shrinking expert cache still maps, also after a shrink refused part way (no GPU)
   add_executable(residency_trim_test tests/core/residency_trim_test.cpp)
   target_include_directories(residency_trim_test PRIVATE include)

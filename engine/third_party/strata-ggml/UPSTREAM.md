@@ -39,6 +39,13 @@ folder (a test-oracle option).
    every declaration token for token). `third_party/ggml/ggml-common.h` forwards to the new header, so every `#include "ggml-common.h"` is unchanged. The dpct-migrated SYCL-mode copy
    (`sycl/third_party/ggml`) was deleted in 0.2.15: the SYCL build includes the shared header, and nothing read that copy.
 
+4. (Optmus X) `ggml/src/ggml-cpu/arch/x86/quants.c`: undefined-behaviour fixes found by the ASan+UBSan CPU run (`ctest --preset p100-optmus-cpu-san`),
+   none of which changes a result. (a) `signs[1] << 16` / `signs[3] << 16` on `uint16_t` operands promote to `int` and overflow for values >= 0x8000
+   (`left shift of 63649 by 16 places cannot be represented in type 'int'`): now `(uint32_t) signs[k] << 16`, the cast the same file already uses in
+   the other iq3_s/iq2_s paths. (b) `*(const uint32_t *)qs` / `(qs + 4)` (iq3_s, iq1_s) and `aux = (const uint32_t *)x[i].scales` (q3_K) read 32 bits at
+   2-byte alignment (blocks are 110 bytes: "load of misaligned address"): now a `memcpy`-based `STRATA_LD_U32` and a `uint32_t aux_buf[3]` copy.
+   The same defects exist in llama.cpp at the pin; the engine's own port, `engine/src/quant/x86/x86_dots.inc`, got the same fixes.
+
 ## Updating
 
 There is no routine update: the pin is the commit the packs, the oracle tests and the release builds were verified against. A move to a newer
@@ -76,7 +83,7 @@ upstream bd33d0713b12daf9eedea1619dd715619baaa36b98c44ec754d532909d80933a bd33d0
 upstream 3cb8b95338a7a059e559389637e11e158ee417895e8c409cab27909863792c9f 3cb8b95338a7a059e559389637e11e158ee417895e8c409cab27909863792c9f ggml/src/ggml-cpu/arch-fallback.h
 upstream 9fccd3897db24c9df89b8431b588175894e5f54697cf45768d0c6e6c5544093e 9fccd3897db24c9df89b8431b588175894e5f54697cf45768d0c6e6c5544093e ggml/src/ggml-cpu/arch/arm/quants.c
 upstream 2e7ba6aaf10834601315fc8f5e7f52a1638076bf6c0435542247c3de1ee4cce7 2e7ba6aaf10834601315fc8f5e7f52a1638076bf6c0435542247c3de1ee4cce7 ggml/src/ggml-cpu/arch/arm/repack.cpp
-upstream 3c489fdc77e3ab484a5f188bff9c60c0e9483c951ed65c1a562a04c249d5628e 3c489fdc77e3ab484a5f188bff9c60c0e9483c951ed65c1a562a04c249d5628e ggml/src/ggml-cpu/arch/x86/quants.c
+edited 02a6f35207128eee683f632d7ad7d7e1d5e263abe047a540aa81ae0ee726d6dc 3c489fdc77e3ab484a5f188bff9c60c0e9483c951ed65c1a562a04c249d5628e ggml/src/ggml-cpu/arch/x86/quants.c
 upstream c69735f83caf854172cac78eed2cbc022ef81c077e5f6aca55a49d3404a02331 c69735f83caf854172cac78eed2cbc022ef81c077e5f6aca55a49d3404a02331 ggml/src/ggml-cpu/arch/x86/repack.cpp
 upstream 2df261aadce36a20f5e3bf6961d4ca27b8c2d461afc41488361ee6ad09c1730d 2df261aadce36a20f5e3bf6961d4ca27b8c2d461afc41488361ee6ad09c1730d ggml/src/ggml-cpu/binary-ops.cpp
 upstream 5915519c4e2227db28239b2a5d3b8a5f9022730cc0ddb7880b24748ee78cd1f9 5915519c4e2227db28239b2a5d3b8a5f9022730cc0ddb7880b24748ee78cd1f9 ggml/src/ggml-cpu/binary-ops.h
