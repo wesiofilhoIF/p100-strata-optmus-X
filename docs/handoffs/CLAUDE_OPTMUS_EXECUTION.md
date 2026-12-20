@@ -3,17 +3,17 @@
 > Documento vivo. **Push feito a pedido do usuário em 20/12/2026**: `origin/main` foi de `8678e40` para `248fff0` (avanço simples, sem force-push, histórico intacto, nenhum arquivo grande removido). O repositório é **público**. Este arquivo foi atualizado depois, em um commit de documentação seguinte.
 > **Nenhum resultado aqui é medição em hardware.** O host não tem GPU NVIDIA nem Tesla P100: `nvidia-smi` não existe e o
 > `lspci` só mostra uma FirePro W5100 (AMD). Testes com stub provam o encanamento (env, argv, parsing, falhas), não desempenho nem paridade na P100.
-> Última atualização: 20/12/2026, depois do push e do primeiro CI real (ver o quadro "Estado atual" e a seção 14).
+> Última atualização: 20/12/2026, depois do push e do CI verde (ver o quadro "Estado atual" e a seção 14).
 
 ## Estado atual (leia primeiro)
 
 | Item | Estado |
 |---|---|
-| Git | `main` == `origin/main` no último push (`e289d8f`); 21 commits sobre `8678e40`. Nada local pendente além deste arquivo. Repositório **público**. |
+| Git | `origin/main` em `c0b2960` no último push; 22 commits sobre `8678e40`. Nada local pendente além deste arquivo. Repositório **público**. |
 | Etapas 0–9 | Feitas e commitadas, com as ressalvas abaixo. Etapa 10 (agentes): Codex usado com sucesso, OpenCode indisponível, OMP não usado (seção 13). |
 | Testes locais (todos reais, sem GPU) | CPU `ctest --preset p100-optmus-cpu` 6/6; sanitizado completo 262/262 (252 + 10 skipped); CLI sob ASan+UBSan 6/6; CUDA `p100-sm60` host-only 8/8; `makepkg` CPU-only exit 0 + `check()` 6/6 + `namcap` 0 erros. |
 | Compilação CUDA 12.8 sm_60 | Feita localmente (213 passos, 63 ELF `sm_60`), **sem executar em GPU**. No CI ainda não rodou (job manual). |
-| CI real (primeiro run, commit `e289d8f`) | **Docs: passou.** CPU e ASan+UBSan: em andamento quando escrevi (conferir). O run de `248fff0` foi cancelado pelo `concurrency` (esperado). Detalhes na seção 14. |
+| CI real (GitHub Actions, runner Ubuntu) | **Verde nos 3 jobs automáticos**, em `e289d8f` e em `c0b2960`: docs, CPU CLI+testes+empacotamento, CLI sob ASan+UBSan. Os 2 jobs manuais (CUDA e sanitizers completos) **não rodaram** (`skipped`). Detalhes na seção 14. |
 | Bloqueado por hardware | Tudo que exige a P100 física (seção 12, item 6). |
 | Decisões do usuário pendentes | Licença do Special e arquivos grandes de `docs/` antes de divulgar; `-march=native` no pacote; dependências de runtime do pacote CUDA. |
 
@@ -202,18 +202,27 @@ Rastreado: 9846 arquivos, **180,1 MB**; `.git` 58 MB (pack 55,96 MiB, ~23 commit
 - **OMP (`delegate_to_omp`)**: não usado (o trabalho foi todo local e dependia de builds e testes que eu mesmo precisava rodar e validar).
 - Para uma revisão futura: Codex em `engine/src/optmus_cli/xdg_paths.cpp` e `process_mgr.cpp` de novo depois de qualquer mudança em arquivos sensíveis.
 
-## 14. Pós-push: primeiro CI real (20/12/2026)
+## 14. Pós-push: primeiro CI real (20/12/2026) — resultado final
 
-Push feito a pedido do usuário: `8678e40..248fff0` (20 commits) e `248fff0..e289d8f` (1 commit de documentação), ambos avanços simples. O workflow `optmus-ci` dispara em `push`.
+Pushes feitos a pedido do usuário, todos avanços simples: `8678e40..248fff0` (20 commits), `..e289d8f` e `..c0b2960` (2 commits de documentação). O workflow `optmus-ci` dispara em `push`.
 
-Leitura **única** do `gh` (sem acompanhamento contínuo), run `50695797640` em `e289d8f`:
-- `Docs, registers and links (tools/check docs)`: **success** (replica o resultado local, 7/7).
-- `CPU CLI, tests & packaging checks`: **in_progress** no momento da leitura; resultado **desconhecido**.
-- `CLI under AddressSanitizer + UBSan`: **in_progress**; resultado **desconhecido**.
-- `Whole-engine CPU tests under ASan + UBSan (manual)` e `CUDA 12.8 sm_60 full-engine compile (manual, no GPU)`: **skipped** (são manuais, só rodam por *Run workflow*).
-- O run de `248fff0` terminou **cancelled**: o grupo `concurrency` com `cancel-in-progress` o substituiu quando o commit seguinte foi enviado. Não é falha.
-- O workflow antigo `Backend compile checks` (run em `cffc15c`) segue na lista como `failure`: é o histórico que a ETAPA 5 investigou (disco cheio nas imagens `-devel`); o arquivo foi removido do repositório antes desta execução.
+Leitura por `gh` (somente leitura) depois que os runs terminaram:
 
-**Primeira ação ao retomar:** abrir *Actions → optmus-ci* e ler o resultado final dos jobs `CPU CLI...` e `CLI under AddressSanitizer + UBSan`. Se falharem, a causa mais provável é diferença de ambiente entre o runner (Ubuntu, GCC do runner, sem `makepkg`) e este host (CachyOS, GCC 16): reproduzir com o log do job, **não** assumir que o código local está errado nem que o CI está errado. Nomes de pacotes apt do job CUDA manual continuam sem verificação.
+| Run | Commit | Resultado |
+|---|---|---|
+| `50695960907` | `c0b2960` | **success** |
+| `50695797640` | `e289d8f` | **success** |
+| `50695766528` | `248fff0` | cancelled (substituído pelo push seguinte via `concurrency`; não é falha) |
+| `50682490868` | `8678e40` (antes desta execução) | success |
 
-Depois disso, o que ainda pode ser feito sem P100: `makepkg` com `STRATA_OPTMUS_CUDA=on`; decidir `-march=native`; declarar `nvidia-utils`/cuBLAS 12 no PKGBUILD CUDA; revisão Codex dos arquivos sensíveis após qualquer mudança neles.
+Jobs do run `c0b2960` (todos `success`):
+- **CPU CLI, tests & packaging checks** (52 s): configure, build, `ctest` do Optmus **6/6** (cli, e2e, benchmark, pkgbuild, security, parity_matrix), "Verify CLI does not link CUDA runtime" (o `ldd` do CLI mostra só `libstdc++`, `libm`, `libgcc_s`, `libc`) e checagens de sintaxe de shell.
+- **CLI under AddressSanitizer + UBSan** (47 s): build do CLI e dos testes com ASan+UBSan e **6/6** passando sob sanitizers (conferi no log que os testes de fato executaram, não só o build).
+- **Docs, registers and links** (17 s): `tools/check docs`.
+- `Whole-engine CPU tests under ASan + UBSan (manual)` e `CUDA 12.8 sm_60 full-engine compile (manual, no GPU)`: **skipped**.
+
+O que isso prova e o que não prova:
+- Prova que o CLI, seus testes e a checagem de docs funcionam num runner limpo (Ubuntu, GCC do runner), não só neste host (CachyOS, GCC 16), e que o job novo de sanitizers é executável em CI.
+- **Não prova** a compilação CUDA em CI (o job é manual e nunca rodou; a compilação CUDA 12.8 foi feita só localmente), nem a suíte sanitizada do motor inteiro em CI (262 testes, ~16 min, também manual), nem nada em GPU.
+
+Próximos passos sem P100: disparar manualmente `cuda12-sm60-compile` e `cpu-sanitizers-full` (*Actions → optmus-ci → Run workflow*; os nomes dos pacotes apt do job CUDA continuam sem verificação); `makepkg` com `STRATA_OPTMUS_CUDA=on`; decidir `-march=native`; declarar `nvidia-utils`/cuBLAS 12 no PKGBUILD CUDA; revisão Codex dos arquivos sensíveis após qualquer mudança neles.
