@@ -1,0 +1,104 @@
+# p100-strata-optmus-X
+
+An opt-in **Tesla P100 (`sm_60`)** fork of [Strata](https://github.com/Niko1221/Strata) (based on `v0.2.35`), bringing together community Pascal optimizations into a single clean, switch-gated codebase.
+
+> **Status: waiting for hardware.**
+> I don't have the Tesla P100 PCIe 16 GB yet — it's expected in January 2027. Everything here has only been **compiled for `sm_60` and tested on CPU**. No GPU validation and no performance claims are made yet.
+
+---
+
+## About this project
+
+The main goal is to run **Qwen4 35B A3B ISTA (`IQ3_XXS`, INT8 KV cache)** well on a **Tesla P100 PCIe 16 GB** paired with a 16 GB RAM host.
+
+Pascal (`sm_60`) lacks Tensor Cores and `dp4a`, so the usual GPU fast paths don't apply — instead, it shines with **FP16 / `HFMA2`** and `XMAD`-based integer math. Rather than reinventing everything from scratch, this repo merges the best publicly available `sm_60` ideas and kernels from across the community into one place, while keeping **every single optimization strictly opt-in** via environment variables (with all flags off, behavior matches upstream Strata).
+
+### Built with AI collaboration
+
+This merge and integration effort was put together using **Claude**, **ChatGPT**, **OpenCode**, and **Antigravity** — porting patches across upstream versions, resolving conflicts, auditing diffs, fixing test/portability issues, and keeping everything documented and reproducible while waiting for the card to arrive.
+
+---
+
+## What's inside (vs. upstream Strata v0.2.35)
+
+All features below are **disabled by default**:
+
+- **IQ2 / IQ3 Pascal experts**
+  - `STRATA_IQ_SM60_IMPL=xmad` with optional `STRATA_IQ_SM60_SMEM_GRID` and `STRATA_IQ_SM60_SMEM_SIGNS` (codebook and sign lookup tables in shared memory)
+  - Alternative `HFMA2` gate/up backend from `qr0n/p100-strata` for A/B testing
+- **Prefill optimizations**
+  - `STRATA_P100_PREFILL_FAST` profile for `sm_60`
+  - `STRATA_PF_H2_SM60=1` to run routed prompt experts as `half2` tiles
+  - `HFMA2` HGEMM with split-K
+- **Attention & QSA**
+  - `HFMA2` decode backend for INT8 KV cache
+  - `HFMA2` block scorers for QSA selection (prefill & decode)
+- **Q8_0 & Hyper-Connections (HC)**
+  - `STRATA_Q8_SM60_HFMA2` — FP16 block dots for Q8_0 GEMV
+  - `STRATA_GR_Q8_SM60=12` — packed-plane `HFMA2` HC kernels
+- **Speculative decoding (MTP & DFlash2)**
+  - `STRATA_MTP_HC_Q8=1` — Q8_0 copies of the draft block's HC projections
+  - `STRATA_MTP_PENALTY=1` — penalty-aware greedy drafts
+  - Optional `HFMA2` / Q4 head paths for DFlash2
+- **CPU (AVX2) extras**
+  - Opt-in Q6 / Q8 multi-token paths
+  - `STRATA_NVFP4_AVX2_PACKED=1` for NVFP4 CPU experts
+- **Optional extras from `P100-Strata-Special-Kernels`**
+  - **NVFP4 (`type 40`) `sm_60` kernels** via `STRATA_NVFP4_SM60=1` (targets `flash_next` geometry; does not affect Qwen4 `IQ3_XXS`)
+  - **Standalone NemoChonk 95B target (`strata-nemochonk-p100`)**, off by default (`-DSTRATA_BUILD_NEMOCHONK_P100=ON`). CLI only; `--dflash2` is unavailable in this build (upstream source was not published).
+
+---
+
+## Building for `sm_60`
+
+Requires **CUDA 12.8** (CUDA 13+ dropped `sm_60` support) and a compatible host compiler (e.g. `g++-14`).
+
+```bash
+export PATH=/opt/cuda-12.8/bin:$PATH
+export LD_LIBRARY_PATH=/opt/cuda-12.8/lib64
+
+cmake -S engine -B build/sm60 -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=/usr/bin/gcc-14 \
+  -DCMAKE_CXX_COMPILER=/usr/bin/g++-14 \
+  -DCMAKE_CUDA_COMPILER=/opt/cuda-12.8/bin/nvcc \
+  -DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-14 \
+  -DCUDAToolkit_ROOT=/opt/cuda-12.8 \
+  -DCMAKE_CUDA_ARCHITECTURES=60 \
+  -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+  -DSTRATA_ENABLE_CUDA=ON \
+  -DSTRATA_EXPERIMENTAL_SM60=ON \
+  -DSTRATA_GEOMETRY=q4_lite \
+  -DSTRATA_BUILD_TESTS=ON
+
+ninja -C build/sm60
+```
+
+Add `-DSTRATA_BUILD_NEMOCHONK_P100=ON` only if you also want the standalone `strata-nemochonk-p100` target.
+
+---
+
+## Roadmap
+
+- [x] Port and rebase community `sm_60` kernels onto Strata `v0.2.35`
+- [x] Compile `q4_lite` / `sm_60` with CUDA 12.8 and run CPU tests
+- [x] Integrate optional NemoChonk P100 target and NVFP4 kernels
+- [ ] Finish test/UBSan cleanup and sanitize repository snapshot for publishing
+- [ ] Hardware arrival (Tesla P100 PCIe 16 GB — Jan 2027)
+- [ ] Parity & correctness testing on GPU (every opt-in flag vs. stock baseline)
+- [ ] Real benchmarks (prefill / decode / VRAM / host RAM) and tuning
+
+---
+
+## Credits & Licenses
+
+This repository builds on MIT-licensed open-source work:
+
+- **[Niko1221/Strata](https://github.com/Niko1221/Strata)** — upstream inference engine (MIT)
+- **[zzzprojectpage/P100-Strata-Special-Kernels](https://github.com/zzzprojectpage/P100-Strata-Special-Kernels)** — Pascal `sm_60` kernels, NVFP4, and NemoChonk P100 code (MIT — see `notices/P100-STRATA-SPECIAL-KERNELS.txt`)
+- **[qr0n/p100-strata](https://github.com/qr0n/p100-strata)** — `HFMA2` gate/up backend for P100 (MIT — see `notices/QR0N-P100-STRATA.txt`)
+- **Project-Neo** — additional `sm_60` prefill, Q8, HC, and MTP optimizations
+
+All original copyright and license notices are preserved.
+
+> Note: This is an independent fork and is not affiliated with or endorsed by upstream Strata.
