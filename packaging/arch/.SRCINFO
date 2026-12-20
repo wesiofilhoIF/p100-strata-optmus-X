@@ -9,6 +9,7 @@ pkgbase = strata-optmus-git
 	makedepends = ninja
 	makedepends = git
 	makedepends = python
+	depends = bash
 	depends = gcc-libs
 	depends = glibc
 	optdepends = cuda: CUDA toolkit; the Tesla P100 (sm_60) engine needs a CUDA 12.x install under /opt/cuda-12.x (CUDA 13+ cannot target sm_60)
