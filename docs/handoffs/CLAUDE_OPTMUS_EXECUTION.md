@@ -90,18 +90,21 @@ Presets `p100-optmus-cpu-san` (configure/build/test): `-fsanitize=address,undefi
 Build: 615 passos, 0 erros de compilação (a única falha de link no meio foi por eu ter editado fontes durante a build; refeito). **Resultado final: 262 testes = 246 Passed, 10 Skipped, 6 FAILED (942 s; ctest exit 8)** (log: `/tmp/claude-1000/s/714267945932/scratchpad/san_ctest.log`, pode ser apagado por reboot; reexecute com `ctest --preset p100-optmus-cpu-san`).
 Os 5 testes `strata_optmus_*` + `strata_optmus_security_test` **passam sob ASan+UBSan**; os 141 checks do `strata_optmus_cli_test` também.
 
-**Falhas encontradas (ainda NÃO corrigidas, NÃO triadas a fundo). O item do roadmap "UBSan cleanup" NÃO está concluído.** Mapeamento por ordem do log, confirmar ao corrigir:
+**Falhas do 1º run (6) e o que foi feito, commit `fix(quant)` (hash em `git log`):**
 
-| Teste | Achado | Onde | Natureza |
+| Teste | Achado | Onde | Resolução |
 |---|---|---|---|
-| `iq_avx2_parity`, `iq_avx2_parity_iq3s_mt1` | `left shift of 63649 by 16 places cannot be represented in type 'int'` | `engine/third_party/strata-ggml/ggml/src/ggml-cpu/arch/x86/quants.c:3457` | UB real (shift de `int` com sinal) em código **vendorizado** do ggml; benigno na prática no GCC |
-| `iq_avx1_parity` | idem, `left shift of 60488 by 16` | mesmo arquivo, linha 3452 | idem |
-| `quant_selftest` | `load of misaligned address ... for type 'const uint32_t'` | `engine/src/quant/x86/x86_dots.inc:1050` | UB real em código **do projeto** (cast de ponteiro); correção: `memcpy` |
-| `quant_parity` | misaligned load `const uint32_t` | `third_party/strata-ggml/.../quants.c:3621` | UB em código vendorizado |
-| `conversation_heap_test` | `the evicted conversation's RAM stayed with the process (260 of 512 MiB returned)` | teste de RSS | **Provável artefato do ASan** (o alocador do ASan não devolve memória ao SO); **não confirmado**, comparar com build sem sanitizer |
+| `iq_avx2_parity`, `iq_avx2_parity_iq3s_mt1`, `iq_avx1_parity` | `left shift of 63649 by 16 places cannot be represented in type 'int'` (`uint16_t` promovido a `int`) | `third_party/strata-ggml/.../x86/quants.c:3452,3457,3544,3553` e o port `src/quant/x86/x86_dots.inc:2831,2836,2923,2932` | **Corrigido**: `(uint32_t) signs[k] << 16`, o mesmo cast que o arquivo já usava nos outros sítios |
+| `quant_selftest` | `load of misaligned address ... 'const uint32_t'` | `src/quant/x86/x86_dots.inc:1050` (`aux = (const uint32_t *)x[i].scales`) | **Corrigido**: cópia `memcpy` para `uint32_t aux_buf[3]` (blocos de 110 bytes: só 2 bytes de alinhamento nos blocos ímpares) |
+| `quant_parity` | misaligned load `const uint32_t` | `quants.c:3621,3622,3760,3762` e `x86_dots.inc:1770,1771,1904,1906` (`*(const uint32_t *)qs`) | **Corrigido**: `STRATA_LD_U32` (memcpy) |
+| `conversation_heap_test` | `evicted conversation's RAM stayed with the process (260 of 512 MiB returned)` | teste de RSS | **Não era bug**: a quarentena de 256 MB do ASan segura os blocos liberados. **Provado**: com `ASAN_OPTIONS=quarantine_size_mb=0` o mesmo binário imprime `ok`. Override aplicado só a esse teste (`set_tests_properties ... ENVIRONMENT` em `engine/CMakeLists.txt`); os demais testes mantêm a quarentena |
 
-Skipped (pré-existentes por falta de hardware/insumos, ex.: `kq512_parity` sem AVX-512): `io_priority_test`, `kq512_parity`, `quant_golden_regen`, `expert_multi_test`, `native_hadamard_test`, `tq_cpu_parity`, `tq_cpu_parity_avx2`, `expert_parity`, `pool_test`, `act_avx512_verify` (conferir a lista exata no log).
-**Próximo passo:** corrigir `x86_dots.inc:1050` (memcpy); decidir sobre o código vendorizado (patch local mínimo com `(unsigned)`/memcpy documentado em `third_party/` ou supressão `__attribute__((no_sanitize("undefined")))` justificada, **sem** esconder o achado); confirmar `conversation_heap_test` fora do ASan; reexecutar e só então atualizar o roadmap do README.
+- Como o UBSan aborta no primeiro achado de cada teste, todos os sítios com o mesmo padrão foram corrigidos de uma vez. Nenhum resultado numérico muda (casts e `memcpy`); isso foi verificado pelos próprios testes de paridade, que agora passam sob ASan+UBSan: `iq_avx2_parity`, `iq_avx2_parity_iq3s_mt1`, `iq_avx1_parity`, `quant_selftest`, `quant_parity` (5/5) e `conversation_heap_test` via `ctest --preset` (1/1).
+- **O `quants.c` vendorizado agora é arquivo `edited`**: linha do manifesto atualizada com o novo sha256 e item 4 em `engine/third_party/strata-ggml/UPSTREAM.md`; `python3 tools/check_vendored.py` passa (62 arquivos, 3 `edited`). O mesmo defeito existe no llama.cpp do pin. **Se alguém atualizar o pin, reaplicar ou descartar essa edição.**
+- **Re-execução completa da suíte sanitizada após as correções: em andamento no momento desta escrita** (`ninja -j2` + `ctest --preset p100-optmus-cpu-san`, logs em `/tmp/claude-1000/s/714267945932/scratchpad/san_rebuild_all.log` e `san_ctest2.log`). **Resultado final: ver a linha "Re-execução final" abaixo se existir; se não existir, a re-execução não foi concluída e o item continua NÃO confirmado.** Só os 6 testes acima foram reexecutados com sucesso depois da correção; os binários dos demais estavam desatualizados até esse rebuild.
+- **O item do roadmap do README ("Finish test/UBSan cleanup and sanitize repository snapshot") ainda não foi atualizado**: aguardar a re-execução completa limpa. A metade "sanitize snapshot" foi verificada (5.4).
+
+Skipped (pré-existentes por falta de hardware/insumos, ex.: `kq512_parity` sem AVX-512; 10 no total): `io_priority_test`, `kq512_parity`, `quant_golden_regen`, `expert_multi_test`, `native_hadamard_test`, `tq_cpu_parity`, `tq_cpu_parity_avx2`, `expert_parity`, `pool_test`, `act_avx512_verify`.
 
 ### 5.3 Workflows antigos (investigação, `gh` somente leitura, runs de `cffc15c`)
 Removidos em `f8048ea` (substituídos por `optmus-ci.yml`). Resultado dos runs antigos: *Backend compile checks*, *Config snapshot*, *Checks*, *Docs* falharam; *Minimal serving runtime* e *Portable monitor client* passaram. No Linux:
@@ -150,11 +153,12 @@ Rastreado: 9846 arquivos, **180,1 MB**; `.git` 58 MB (pack 55,96 MiB, ~23 commit
 - Não "consertar" os 5 testes upstream acoplados ao README; documentados.
 - Chave de API por env em vez de argv; `config get` mantém acesso explícito.
 - CUDA no CI via `docker run` + disco liberado, não `container:`; manual por duração e custo.
-- Vendored ggml: preferir patch mínimo documentado a esconder o achado do UBSan (decisão ainda a executar).
+- Vendored ggml: patch mínimo (casts/memcpy) registrado como `edited` no manifesto, em vez de suprimir o achado (suppressions do UBSan não valem com `-fno-sanitize-recover`, e esconderiam novos defeitos).
+- `conversation_heap_test` sob ASan: desligar a quarentena só nesse teste (provado artefato), não globalmente.
 
 ## 12. Como retomar (ordem sugerida)
 1. `git status`; revisar e commitar o que sobrou (`ci(sm60): ...`, este handoff). **Não dar push sem decisão do usuário.**
-2. UBSan (5.2): corrigir `engine/src/quant/x86/x86_dots.inc:1050`; tratar quants.c vendorizado; checar `conversation_heap_test` sem ASan; `ctest --preset p100-optmus-cpu-san`; só então atualizar o roadmap do README e commitar `test(ubsan)/fix(quant)`.
+2. UBSan (5.2): ler o resultado da re-execução completa (`san_ctest2.log` ou `ctest --preset p100-optmus-cpu-san`, ~16 min); se limpa, atualizar o roadmap do README e commitar `docs: ...`.
 3. Compilação CUDA real: `CUDA_ROOT=/opt/cuda-12.8 JOBS=2 .github/scripts/cuda12_sm60_compile.sh` (**um build por vez**, `/opt/cuda` é 13.5 e NÃO serve; log em arquivo, monitorar swap). Só então afirmar "compila para sm_60".
 4. `makepkg` real em CPU-only e `namcap` no pacote (seção 8).
 5. Rebuild da árvore normal e `ctest --preset p100-optmus-cpu` (6 testes).
