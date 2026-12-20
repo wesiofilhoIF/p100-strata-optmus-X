@@ -130,7 +130,9 @@ Full documentation: [`docs/CLI-OPTMUS.md`](docs/CLI-OPTMUS.md) and [`packaging/a
 - [x] Port and rebase community `sm_60` kernels onto Strata `v0.2.35`
 - [x] Compile `q4_lite` / `sm_60` with CUDA 12.8 and run CPU tests
 - [x] Integrate optional NemoChonk P100 target and NVFP4 kernels
-- [ ] Finish test/UBSan cleanup and sanitize repository snapshot for publishing
+- [x] Test/UBSan cleanup of the CPU components: `ctest --preset p100-optmus-cpu-san` (ASan + UBSan, UBSan non-recoverable) passes 262/262 (252 run, 10 skipped for missing hardware such as AVX-512). Not covered: GPU code paths, which need CUDA and a Tesla P100
+- [x] Snapshot sanitization scan of the tracked files at `HEAD` (token-shaped strings, private keys, personal paths): clean. The git history itself was not scanned
+- [ ] Publish only after the owner confirms the licence of the ported Special kernels and decides about the large `docs/media` and `docs/bench-results` files
 - [ ] Hardware arrival (Tesla P100 PCIe 16 GB — Jan 2027)
 - [ ] Parity & correctness testing on GPU (every opt-in flag vs. stock baseline)
 - [ ] Real benchmarks (prefill / decode / VRAM / host RAM) and tuning

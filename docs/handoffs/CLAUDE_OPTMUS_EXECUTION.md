@@ -101,8 +101,8 @@ Os 5 testes `strata_optmus_*` + `strata_optmus_security_test` **passam sob ASan+
 
 - Como o UBSan aborta no primeiro achado de cada teste, todos os sítios com o mesmo padrão foram corrigidos de uma vez. Nenhum resultado numérico muda (casts e `memcpy`); isso foi verificado pelos próprios testes de paridade, que agora passam sob ASan+UBSan: `iq_avx2_parity`, `iq_avx2_parity_iq3s_mt1`, `iq_avx1_parity`, `quant_selftest`, `quant_parity` (5/5) e `conversation_heap_test` via `ctest --preset` (1/1).
 - **O `quants.c` vendorizado agora é arquivo `edited`**: linha do manifesto atualizada com o novo sha256 e item 4 em `engine/third_party/strata-ggml/UPSTREAM.md`; `python3 tools/check_vendored.py` passa (62 arquivos, 3 `edited`). O mesmo defeito existe no llama.cpp do pin. **Se alguém atualizar o pin, reaplicar ou descartar essa edição.**
-- **Re-execução completa da suíte sanitizada após as correções: em andamento no momento desta escrita** (`ninja -j2` + `ctest --preset p100-optmus-cpu-san`, logs em `/tmp/claude-1000/s/714267945932/scratchpad/san_rebuild_all.log` e `san_ctest2.log`). **Resultado final: ver a linha "Re-execução final" abaixo se existir; se não existir, a re-execução não foi concluída e o item continua NÃO confirmado.** Só os 6 testes acima foram reexecutados com sucesso depois da correção; os binários dos demais estavam desatualizados até esse rebuild.
-- **O item do roadmap do README ("Finish test/UBSan cleanup and sanitize repository snapshot") ainda não foi atualizado**: aguardar a re-execução completa limpa. A metade "sanitize snapshot" foi verificada (5.4).
+- **Re-execução final (concluída): `ctest --preset p100-optmus-cpu-san` = 100% passou, 262/262 (252 executados + 10 skipped por falta de hardware), 940 s, exit 0**, depois do rebuild completo (`ninja -j2`, exit 0) com as correções. Isso cobre só os componentes CPU; nada de GPU foi sanitizado.
+- O item do roadmap do README foi **dividido e atualizado** (UBSan CPU: concluído, com a ressalva de GPU não coberta; varredura do snapshot: HEAD limpo, histórico git não varrido) e ganhou um item pendente sobre licença/arquivos grandes antes de publicar.
 
 Skipped (pré-existentes por falta de hardware/insumos, ex.: `kq512_parity` sem AVX-512; 10 no total): `io_priority_test`, `kq512_parity`, `quant_golden_regen`, `expert_multi_test`, `native_hadamard_test`, `tq_cpu_parity`, `tq_cpu_parity_avx2`, `expert_parity`, `pool_test`, `act_avx512_verify`.
 
@@ -158,7 +158,7 @@ Rastreado: 9846 arquivos, **180,1 MB**; `.git` 58 MB (pack 55,96 MiB, ~23 commit
 
 ## 12. Como retomar (ordem sugerida)
 1. `git status`; revisar e commitar o que sobrou (`ci(sm60): ...`, este handoff). **Não dar push sem decisão do usuário.**
-2. UBSan (5.2): ler o resultado da re-execução completa (`san_ctest2.log` ou `ctest --preset p100-optmus-cpu-san`, ~16 min); se limpa, atualizar o roadmap do README e commitar `docs: ...`.
+2. UBSan (5.2): **concluído** para CPU (262/262). Só refazer se tocar em código de quantização/CPU (`ctest --preset p100-optmus-cpu-san`, ~16 min).
 3. Compilação CUDA real: `CUDA_ROOT=/opt/cuda-12.8 JOBS=2 .github/scripts/cuda12_sm60_compile.sh` (**um build por vez**, `/opt/cuda` é 13.5 e NÃO serve; log em arquivo, monitorar swap). Só então afirmar "compila para sm_60".
 4. `makepkg` real em CPU-only e `namcap` no pacote (seção 8).
 5. Rebuild da árvore normal e `ctest --preset p100-optmus-cpu` (6 testes).
