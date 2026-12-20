@@ -1,21 +1,42 @@
 #!/usr/bin/env python3
 """Day-1 Tesla P100 (sm_60) parity matrix runner (stdlib-only, offline-safe).
 
-Runs a deterministic baseline (no experimental sm_60 env switches) and then each
-isolated opt-in switch (XMAD, HFMA2, shared-memory tables, prefill fast, half2
-prefill, attention/QSA/Q8/GR HFMA2, MTP switches, KQ256) to detect token drift,
-NaN/Inf, or logit divergence once physical P100 hardware is available.
+Runs a clean baseline (every experimental sm_60 switch removed from the environment) and then each opt-in
+switch ON ITS OWN (XMAD, HFMA2, shared-memory tables, prefill fast, half2 prefill, attention/QSA/Q8/GR HFMA2,
+MTP switches, KQ256) to detect token drift, NaN/Inf and logit divergence once a physical P100 is available.
 
-Never fabricates GPU metrics or results.
+What is compared, kept apart on purpose:
+
+  tokens   The generated token ids, parsed from the engine's own ``output  :`` line (``gen:`` for the Qwen3.6
+           path). Compared EXACTLY against the baseline. Any difference fails the case and the first divergent
+           position is reported; it is never hidden by a logit tolerance.
+  logits   ``--dump-logits`` files (binary: int32 n_vocab, int32 n_rows, then float32 rows). Reported as max
+           absolute difference and number of rows whose argmax differs; fails when the max difference exceeds
+           ``--logit-tol``, on any non-finite value, or when the shapes differ. ``--logit-tol`` is an absolute
+           bound on raw logits. Its default (1e-2) is a placeholder that has NOT been calibrated against
+           hardware: calibrate it from the ``baseline_repeat`` case and a reference run on the P100 before
+           trusting a PASS. Bitwise-equal baselines are expected from ``--deterministic``.
+  logs     Free-form stdout/stderr. Never compared (they carry timings and paths). They are only scanned for
+           NaN/Inf words, which fail the case.
+  errors   Exit status, timeout and the tail of stderr/stdout of a failing case are preserved in the report.
+  perf     prefill/decode tok/s parsed from the engine's output. Informational only; never a pass/fail input.
+
+``baseline_repeat`` runs the clean baseline a second time and compares it with the first: if that case is not
+bit-identical the matrix is measuring noise, not the switches.
+
+Never fabricates GPU metrics or results. A PASS here is only as good as the engine that produced it: with a
+stub engine it proves the runner, not the hardware.
 """
 from __future__ import annotations
 
 import argparse
+import array
 import hashlib
 import json
 import math
 import os
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -45,6 +66,7 @@ P100_ENV_KEYS = (
 
 CASES: list[tuple[str, dict[str, str], str]] = [
     ("baseline", {}, "Stock path (all experimental sm_60 switches stripped)"),
+    ("baseline_repeat", {}, "Second clean run: determinism / noise floor of the baseline itself"),
     ("iq_xmad", {"STRATA_IQ_SM60_IMPL": "xmad"}, "Pascal XMAD IQ2/IQ3 experts"),
     ("iq_xmad_smem_grid", {"STRATA_IQ_SM60_IMPL": "xmad", "STRATA_IQ_SM60_SMEM_GRID": "3"}, "XMAD + IQ codebook in shared memory"),
     ("iq_xmad_smem_both", {"STRATA_IQ_SM60_IMPL": "xmad", "STRATA_IQ_SM60_SMEM_GRID": "3", "STRATA_IQ_SM60_SMEM_SIGNS": "3"}, "XMAD + codebook & signs in shared memory"),
@@ -62,45 +84,124 @@ CASES: list[tuple[str, dict[str, str], str]] = [
 ]
 
 CASE_MAP = {name: (env, desc) for name, env, desc in CASES}
-NAN_INF_RE = re.compile(r"\b(?:nan|-?inf|infinity)\b", re.IGNORECASE)
+NONFINITE_WORD_RE = re.compile(r"(?<![A-Za-z0-9_])(?:nan|[-+]?inf|[-+]?infinity)(?![A-Za-z0-9_])", re.IGNORECASE)
+OUTPUT_LINE_RE = re.compile(r"^\s*(?:output\s*:|gen\s*:)\s*(.*)$", re.MULTILINE)
+PERF_RE = {
+    "decode_tps": re.compile(r"^\s*decode\b.*?->\s*([0-9.]+)\s*tok/s", re.MULTILINE),
+    "prefill_tps": re.compile(r"^\s*prefill\b.*?->\s*([0-9.]+)\s*tok/s", re.MULTILINE),
+}
+TAIL_BYTES = 1500
 
 
 def sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()[:16]
 
 
-def parse_logits_file(path: Path) -> tuple[list[list[float]], bool]:
-    """Parse whitespace-separated float rows from --dump-logits output."""
-    rows: list[list[float]] = []
-    has_nonfinite = False
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        s = line.strip()
-        if not s:
-            continue
-        vals: list[float] = []
-        for tok in s.split():
-            v = float(tok)
-            if not math.isfinite(v):
-                has_nonfinite = True
-            vals.append(v)
-        rows.append(vals)
-    return rows, has_nonfinite
+def parse_generated_tokens(stdout: str) -> list[int] | None:
+    """Token ids from the engine's ``output  :`` (or ``gen:``) line; None when the line is absent or malformed."""
+    m = OUTPUT_LINE_RE.search(stdout)
+    if m is None:
+        return None
+    body = m.group(1).strip()
+    if not body:
+        return []
+    try:
+        return [int(t) for t in body.split()]
+    except ValueError:
+        return None
 
 
-def compare_logits(base_rows: list[list[float]], cand_rows: list[list[float]]) -> tuple[float | None, str | None]:
-    if len(base_rows) != len(cand_rows):
-        return None, f"row count mismatch: baseline={len(base_rows)} vs case={len(cand_rows)}"
+def parse_perf(text: str) -> dict[str, float]:
+    perf: dict[str, float] = {}
+    for key, rx in PERF_RE.items():
+        m = rx.search(text)
+        if m:
+            try:
+                v = float(m.group(1))
+            except ValueError:
+                continue
+            if math.isfinite(v):
+                perf[key] = v
+    return perf
+
+
+class LogitsDump:
+    def __init__(self, n_vocab: int, n_rows: int, values: "array.array[float]") -> None:
+        self.n_vocab = n_vocab
+        self.n_rows = n_rows
+        self.values = values
+
+    def has_nonfinite(self) -> bool:
+        return any(not math.isfinite(v) for v in self.values)
+
+    def row(self, r: int) -> "array.array[float]":
+        return self.values[r * self.n_vocab:(r + 1) * self.n_vocab]
+
+
+def parse_logits_file(path: Path) -> LogitsDump:
+    """Parse the engine's binary ``--dump-logits`` file: int32 n_vocab, int32 n_rows, then n_rows*n_vocab float32."""
+    data = path.read_bytes()
+    if len(data) < 8:
+        raise ValueError(f"logits file too short ({len(data)} bytes)")
+    n_vocab, n_rows = struct.unpack("<ii", data[:8])
+    if n_vocab <= 0 or n_rows < 0:
+        raise ValueError(f"bad logits header n_vocab={n_vocab} n_rows={n_rows}")
+    expected = 8 + 4 * n_vocab * n_rows
+    if len(data) != expected:
+        raise ValueError(f"logits file size {len(data)} != header-implied {expected} (n_vocab={n_vocab}, n_rows={n_rows})")
+    vals = array.array("f")
+    vals.frombytes(data[8:])
+    if sys.byteorder != "little":
+        vals.byteswap()
+    return LogitsDump(n_vocab, n_rows, vals)
+
+
+def argmax(row: "array.array[float]") -> int:
+    best, bi = -math.inf, 0
+    for i, v in enumerate(row):
+        if v > best:
+            best, bi = v, i
+    return bi
+
+
+def compare_logits(base: LogitsDump, cand: LogitsDump) -> dict:
+    """Numeric comparison. Raises nothing; shape problems come back as ``error``."""
+    if (base.n_vocab, base.n_rows) != (cand.n_vocab, cand.n_rows):
+        return {"error": f"shape mismatch: baseline={base.n_rows}x{base.n_vocab} vs case={cand.n_rows}x{cand.n_vocab}"}
     max_diff = 0.0
-    for r_idx, (br, cr) in enumerate(zip(base_rows, cand_rows)):
-        if len(br) != len(cr):
-            return None, f"col count mismatch at row {r_idx}: baseline={len(br)} vs case={len(cr)}"
+    argmax_mismatch = 0
+    first_argmax_row = None
+    for r in range(base.n_rows):
+        br, cr = base.row(r), cand.row(r)
         for bv, cv in zip(br, cr):
-            if not math.isfinite(bv) or not math.isfinite(cv):
-                return float("inf"), f"non-finite value at row {r_idx}"
             d = abs(bv - cv)
             if d > max_diff:
                 max_diff = d
-    return max_diff, None
+        if argmax(br) != argmax(cr):
+            argmax_mismatch += 1
+            if first_argmax_row is None:
+                first_argmax_row = r
+    return {"max_abs_diff": max_diff, "argmax_mismatch_rows": argmax_mismatch, "first_argmax_mismatch_row": first_argmax_row,
+            "rows": base.n_rows}
+
+
+def compare_tokens(base: list[int], cand: list[int]) -> tuple[bool, int | None]:
+    if base == cand:
+        return True, None
+    for i, (a, b) in enumerate(zip(base, cand)):
+        if a != b:
+            return False, i
+    return False, min(len(base), len(cand))
+
+
+def tail(text: str) -> str:
+    return text if len(text) <= TAIL_BYTES else "..." + text[-TAIL_BYTES:]
+
+
+def fmt_num(v: float | None, spec: str = ".6g") -> str:
+    if v is None:
+        return "-"
+    return "inf" if not math.isfinite(v) else format(v, spec)
 
 
 def render_markdown(report: dict) -> str:
@@ -110,20 +211,30 @@ def render_markdown(report: dict) -> str:
         f"- Engine: `{report['engine']}`",
         f"- Model: `{report['model'] or '(none)'}`",
         f"- Dry run: `{report['dry_run']}`",
-        f"- Logit tolerance: `{report['logit_tol']}`",
+        f"- Logit tolerance (absolute, uncalibrated placeholder): `{report['logit_tol']}`",
+        "- Tokens are compared exactly; logs are never compared; perf columns are informational only.",
         "",
-        "| Case | Status | Exact Output | Max Logit Diff | Non-finite | Elapsed (s) | Notes |",
-        "|---|---|---|---:|---|---:|---|",
+        "| Case | Status | Tokens == baseline | First token divergence | Max abs logit diff | Argmax-mismatch rows | Non-finite | decode tok/s (info) | Elapsed (s) | Notes |",
+        "|---|---|---|---:|---:|---:|---|---:|---:|---|",
     ]
     for r in report["results"]:
-        md = "-" if r["max_logit_diff"] is None else (
-            "inf" if not math.isfinite(r["max_logit_diff"]) else f"{r['max_logit_diff']:.6g}"
-        )
+        lg = r.get("logits") or {}
+        perf = r.get("perf") or {}
+        tk = r.get("tokens") or {}
         lines.append(
-            f"| `{r['name']}` | **{r['status']}** | {r['output_match']} | {md} | {r['nonfinite']} | "
-            f"{r['elapsed_s']:.3f} | {r['note']} |"
+            f"| `{r['name']}` | **{r['status']}** | {tk.get('match', '-')} | {tk.get('first_divergence', '-') if tk.get('first_divergence') is not None else '-'} | "
+            f"{fmt_num(lg.get('max_abs_diff'))} | {lg.get('argmax_mismatch_rows', '-')} | {r['nonfinite']} | "
+            f"{fmt_num(perf.get('decode_tps'), '.2f')} | {r['elapsed_s']:.3f} | {'; '.join(r['reasons']) or r['note']} |"
         )
     return "\n".join(lines) + "\n"
+
+
+def blank_result(name: str, env: dict, cmd: list[str], note: str) -> dict:
+    return {
+        "name": name, "env": env, "argv": cmd, "status": "PASS", "exit_code": None, "reasons": [], "note": note,
+        "tokens": None, "logits": None, "perf": {}, "nonfinite": False, "log_nonfinite": False,
+        "elapsed_s": 0.0, "error_excerpt": "", "tokens_sha256": "",
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -131,7 +242,7 @@ def main(argv: list[str] | None = None) -> int:
     extra_args: list[str] = []
     if "--" in raw:
         idx = raw.index("--")
-        extra_args = raw[idx + 1 :]
+        extra_args = raw[idx + 1:]
         raw = raw[:idx]
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -142,8 +253,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-context", type=int, default=4096, help="Context size per case")
     ap.add_argument("--kv", default="int8", help="KV cache type (int8, q4_0, fp16, k8v4, fp8)")
     ap.add_argument("--cases", default="", help="Comma-separated subset of cases (always includes baseline)")
-    ap.add_argument("--dump-logits", action="store_true", help="Pass --dump-logits and compare max abs diff")
-    ap.add_argument("--logit-tol", type=float, default=1e-2, help="Max absolute logit diff allowed vs baseline")
+    ap.add_argument("--dump-logits", action="store_true", help="Pass --dump-logits and compare the binary logits dumps")
+    ap.add_argument("--logit-tol", type=float, default=1e-2, help="Max absolute logit diff allowed vs baseline (uncalibrated default)")
     ap.add_argument("--timeout", type=int, default=180, help="Per-case timeout in seconds")
     ap.add_argument("--dry-run", action="store_true", help="Print matrix plan without executing engine")
     ap.add_argument("--list-cases", action="store_true", help="List available parity cases and exit")
@@ -157,6 +268,13 @@ def main(argv: list[str] | None = None) -> int:
             env_str = " ".join(f"{k}={v}" for k, v in env_vars.items()) or "(clean baseline)"
             print(f"{name:20s}  {env_str}  -- {desc}")
         return 0
+
+    if args.max_new < 1 or args.timeout < 1 or not math.isfinite(args.logit_tol) or args.logit_tol < 0:
+        print("error: --max-new/--timeout must be >= 1 and --logit-tol a finite non-negative number", file=sys.stderr)
+        return 2
+    if not re.fullmatch(r"\s*\d+(\s*,\s*\d+)*\s*", args.tokens):
+        print("error: --tokens must be a comma-separated list of non-negative integers", file=sys.stderr)
+        return 2
 
     selected: list[str] = ["baseline"]
     if args.cases:
@@ -183,6 +301,7 @@ def main(argv: list[str] | None = None) -> int:
             "--kv", args.kv,
             "--greedy",
             "--deterministic",
+            "--stats",
         ]
         if args.model:
             cmd.extend(["--native", args.model])
@@ -192,28 +311,16 @@ def main(argv: list[str] | None = None) -> int:
         return cmd
 
     results: list[dict] = []
-    any_fail = False
 
     if args.dry_run:
         for name in selected:
             env_overrides, desc = CASE_MAP[name]
-            cmd = build_cmd(Path("<tmp>/logits.txt") if args.dump_logits else None)
-            results.append({
-                "name": name,
-                "env": env_overrides,
-                "argv": cmd,
-                "status": "DRY_RUN",
-                "exit_code": 0,
-                "output_sha256": "",
-                "output_match": None,
-                "max_logit_diff": None,
-                "nonfinite": False,
-                "elapsed_s": 0.0,
-                "note": desc,
-            })
+            res = blank_result(name, env_overrides, build_cmd(Path("<tmp>/logits.bin") if args.dump_logits else None), desc)
+            res["status"] = "DRY_RUN"
+            results.append(res)
     else:
-        baseline_out: str | None = None
-        baseline_logits: list[list[float]] | None = None
+        baseline_tokens: list[int] | None = None
+        baseline_logits: LogitsDump | None = None
         with tempfile.TemporaryDirectory(prefix="p100-parity-") as td:
             tmpdir = Path(td)
             for name in selected:
@@ -222,117 +329,108 @@ def main(argv: list[str] | None = None) -> int:
                 case_env.update(env_overrides)
                 logits_path = (tmpdir / f"{name}.logits") if args.dump_logits else None
                 cmd = build_cmd(logits_path)
+                res = blank_result(name, env_overrides, cmd, desc)
+                results.append(res)
+                is_base = name == "baseline"
+
                 t0 = time.monotonic()
                 try:
-                    proc = subprocess.run(
-                        cmd, env=case_env, text=True, capture_output=True, timeout=args.timeout
-                    )
-                    elapsed = time.monotonic() - t0
-                    rc = proc.returncode
-                    out_text = proc.stdout or ""
-                    err_text = proc.stderr or ""
+                    proc = subprocess.run(cmd, env=case_env, text=True, capture_output=True, timeout=args.timeout,
+                                          errors="replace")
                 except FileNotFoundError:
-                    elapsed = time.monotonic() - t0
-                    results.append({
-                        "name": name, "env": env_overrides, "argv": cmd,
-                        "status": "ERROR", "exit_code": 127,
-                        "output_sha256": "", "output_match": False,
-                        "max_logit_diff": None, "nonfinite": False,
-                        "elapsed_s": round(elapsed, 4),
-                        "note": f"engine not found: {args.engine}",
-                    })
-                    any_fail = True
+                    res.update(status="ERROR", exit_code=127, elapsed_s=round(time.monotonic() - t0, 4),
+                               note=f"engine not found: {args.engine}", reasons=["engine not found"])
                     continue
-                except subprocess.TimeoutExpired:
-                    elapsed = time.monotonic() - t0
-                    results.append({
-                        "name": name, "env": env_overrides, "argv": cmd,
-                        "status": "TIMEOUT", "exit_code": 124,
-                        "output_sha256": "", "output_match": False,
-                        "max_logit_diff": None, "nonfinite": False,
-                        "elapsed_s": round(elapsed, 4),
-                        "note": f"timed out after {args.timeout}s",
-                    })
-                    any_fail = True
+                except subprocess.TimeoutExpired as exc:
+                    partial = (exc.stderr or b"") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+                    if isinstance(partial, bytes):
+                        partial = partial.decode("utf-8", errors="replace")
+                    res.update(status="TIMEOUT", exit_code=124, elapsed_s=round(time.monotonic() - t0, 4),
+                               note=f"timed out after {args.timeout}s", reasons=[f"timeout after {args.timeout}s"],
+                               error_excerpt=tail(partial))
                     continue
+                res["elapsed_s"] = round(time.monotonic() - t0, 4)
+                res["exit_code"] = proc.returncode
+                out_text, err_text = proc.stdout or "", proc.stderr or ""
+                res["perf"] = parse_perf(out_text) or parse_perf(err_text)
+                reasons: list[str] = []
 
-                nonfinite = bool(NAN_INF_RE.search(out_text) or NAN_INF_RE.search(err_text))
-                out_hash = sha256_text(out_text.strip())
-                max_diff: float | None = None
-                note = desc
-                status = "PASS"
-                output_match: bool | None = True
+                if proc.returncode != 0:
+                    reasons.append(f"engine exit code {proc.returncode}")
+                    res["error_excerpt"] = tail((err_text or out_text))
 
-                cand_logits: list[list[float]] | None = None
-                if logits_path is not None and logits_path.exists():
-                    try:
-                        cand_logits, l_nonfinite = parse_logits_file(logits_path)
-                        if l_nonfinite:
-                            nonfinite = True
-                    except ValueError as exc:
-                        status = "FAIL"
-                        note = f"invalid logits output: {exc}"
+                # --- tokens (from the structured output line, not from raw stdout)
+                toks = parse_generated_tokens(out_text)
+                if proc.returncode == 0:
+                    if toks is None:
+                        reasons.append("no parseable output token line (cannot verify tokens)")
+                    elif len(toks) == 0:
+                        reasons.append("engine generated no tokens")
+                res["tokens"] = {"generated": toks, "count": None if toks is None else len(toks), "match": None,
+                                 "first_divergence": None}
+                if toks is not None:
+                    res["tokens_sha256"] = sha256_text(" ".join(map(str, toks)))
 
-                if rc != 0:
-                    status = "FAIL"
-                    output_match = False
-                    note = f"exit code {rc}"
-                elif nonfinite:
-                    status = "FAIL"
-                    note = "detected NaN/Inf in output or logits"
+                # --- NaN/Inf: logits file and any NaN/Inf word in the logs
+                if NONFINITE_WORD_RE.search(out_text) or NONFINITE_WORD_RE.search(err_text):
+                    res["log_nonfinite"] = True
+                    res["nonfinite"] = True
+                    reasons.append("NaN/Inf reported in engine output")
 
-                if name == "baseline":
-                    if status == "PASS":
-                        baseline_out = out_text.strip()
-                        baseline_logits = cand_logits
-                        note = "baseline reference"
+                cand_logits: LogitsDump | None = None
+                if logits_path is not None and proc.returncode == 0:
+                    if not logits_path.exists():
+                        reasons.append("missing logits dump")
                     else:
-                        output_match = False
-                        any_fail = True
+                        try:
+                            cand_logits = parse_logits_file(logits_path)
+                            if cand_logits.has_nonfinite():
+                                res["nonfinite"] = True
+                                reasons.append("non-finite value in logits")
+                        except ValueError as exc:
+                            reasons.append(f"invalid logits dump: {exc}")
+
+                # --- comparison against the baseline
+                if is_base:
+                    if not reasons and toks:
+                        baseline_tokens, baseline_logits = toks, cand_logits
+                        res["note"] = "baseline reference"
+                    else:
+                        baseline_tokens = None
                 else:
-                    if baseline_out is None:
-                        status = "SKIP"
-                        output_match = None
-                        note = "skipped because baseline failed"
-                    else:
-                        output_match = (out_text.strip() == baseline_out)
-                        if not output_match and status == "PASS":
-                            status = "FAIL"
-                            note = "output diverged from baseline"
-                        if baseline_logits is not None and cand_logits is not None:
-                            max_diff, lerr = compare_logits(baseline_logits, cand_logits)
-                            if lerr is not None:
-                                status = "FAIL"
-                                note = lerr
-                            elif max_diff is not None and max_diff > args.logit_tol:
-                                status = "FAIL"
-                                note = f"max logit diff {max_diff:.6g} > tol {args.logit_tol}"
-                        elif baseline_logits is not None and cand_logits is None and args.dump_logits:
-                            status = "FAIL"
-                            note = "missing logits dump"
+                    if baseline_tokens is None:
+                        res["status"] = "SKIP"
+                        res["note"] = "skipped because the baseline failed"
+                        res["reasons"] = reasons + ["baseline failed"] if reasons else ["baseline failed"]
+                        continue
+                    if toks is not None:
+                        match, first = compare_tokens(baseline_tokens, toks)
+                        res["tokens"]["match"] = match
+                        res["tokens"]["first_divergence"] = first
+                        if not match:
+                            reasons.append(f"generated tokens diverge from baseline at position {first}")
+                    if baseline_logits is not None and cand_logits is not None:
+                        cmp = compare_logits(baseline_logits, cand_logits)
+                        if "error" in cmp:
+                            reasons.append(cmp["error"])
+                        else:
+                            res["logits"] = cmp
+                            if cmp["max_abs_diff"] > args.logit_tol:
+                                reasons.append(f"max abs logit diff {cmp['max_abs_diff']:.6g} > tol {args.logit_tol}")
+                    elif args.dump_logits and baseline_logits is None and not reasons:
+                        reasons.append("baseline has no logits to compare")
 
-                if status in ("FAIL", "ERROR", "TIMEOUT"):
-                    any_fail = True
+                res["reasons"] = reasons
+                if reasons:
+                    res["status"] = "FAIL"
 
-                results.append({
-                    "name": name,
-                    "env": env_overrides,
-                    "argv": cmd,
-                    "status": status,
-                    "exit_code": rc,
-                    "output_sha256": out_hash,
-                    "output_match": output_match,
-                    "max_logit_diff": max_diff,
-                    "nonfinite": nonfinite,
-                    "elapsed_s": round(elapsed, 4),
-                    "note": note,
-                })
-
+    any_fail = any(r["status"] in ("FAIL", "ERROR", "TIMEOUT") for r in results)
     report = {
         "engine": args.engine,
         "model": args.model,
         "dry_run": args.dry_run,
         "logit_tol": args.logit_tol,
+        "logit_tol_calibrated": False,
         "ok": not any_fail,
         "results": results,
     }
