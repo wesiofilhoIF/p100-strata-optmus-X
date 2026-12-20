@@ -9,7 +9,7 @@
 
 - Repositório local: `/home/wesio/src/p100-research/p100-strata-optmus-X`, branch `main`. Remoto: `wesiofilhoIF/p100-strata-optmus-X`.
 - **Commit inicial:** `8678e400497f4171b039697160bafc6c49736f00` (= `origin/main`, árvore limpa no início, baseline `ctest -R optmus` 4/4).
-- **Commits locais desta execução (10, todos locais, nada pushed):**
+- **Commits locais desta execução (todos locais, nada pushed; a lista abaixo é a de código/CI, os `docs(handoff)` intermediários não são listados):**
 
 | Commit | Mensagem | Etapa |
 |---|---|---|
@@ -23,6 +23,9 @@
 | `8723b5e` | docs(cli): document benchmark/launch semantics, security model and sanitizer preset | 2,3,4,7 |
 | `19fdaf6` | docs: consolidate reviews and execution handoff | 12 |
 | `0873c76` | ci(sm60): compile the full CUDA 12.8 engine without the -devel container; add sanitizer and docs jobs | 6 |
+| `3db1487` | fix(quant): remove undefined behaviour found by the ASan+UBSan CPU run (`x86_dots.inc` + vendored `quants.c`, `UPSTREAM.md` item 4, `conversation_heap_test` ASan quarantine override) | 5 |
+| `d042cd4` | docs: mark CPU UBSan cleanup done (262/262 under ASan+UBSan) and split the roadmap item | 5 |
+| `7a08f33` | fix(security): keep shell-exported credentials out of runconfig.json; harden log and dir helpers (+ e2e test isolation fix) | 7 |
 
 - Tudo está commitado, exceto atualizações posteriores a este arquivo (rode `git status`).
 - Para ver tudo: `git log --oneline 8678e40..HEAD` e `git diff 8678e40..HEAD --stat`.
@@ -76,6 +79,7 @@ Implementado em `xdg_paths.cpp/.hpp`, `process_mgr.cpp`, `commands.cpp`, `engine
 - `doctor` ganhou o check `private_files` (warn se arquivos sensíveis estiverem legíveis por outros).
 - Testes: 29 checks C++ novos (141 no total) e `strata_optmus_security_test` (servidor stub grava argv/env; modos sob `umask 0`; recusas de symlink). **Teste de mutação**: contra o binário anterior (`build/p100-optmus-cpu`, ainda sem o endurecimento) o teste novo reprova já no 1º assert (`strata-optmus is 0700 (got 0o777)`), então não é vacuoso.
 - Validação de processo (PID + starttime + assinatura de cmdline) **já estava correta** e coberta por e2e; nada alterado.
+- **Achado da revisão independente do Codex (`7a08f33`) — vazamento que meus testes não pegaram:** `build_launch_spec` copiava **todo** `STRATA_*` do ambiente do chamador para `runconfig.json`; uma `STRATA_API_KEY` exportada no shell era gravada (0600, mas persistida). Confirmado no código e corrigido: `is_secret_name` (API_KEY/TOKEN/SECRET/PASSWORD) é compartilhada e nomes secretos não entram no mapa gravado (o filho continua herdando o ambiente, comportamento inalterado). Teste de regressão `5b` em `test_optmus_security.py`; **falhou contra o binário anterior à correção e passa com ela** (teste de mutação real). Outros pontos do Codex tratados no mesmo commit: `ensure_dir` restaura 0700 sob `umask 0777`; `open_private_append` recusa log de outro dono, sem `fstat` ou que não possa ser restringido a 0600. Pontos **documentados, não alterados** (decisão deliberada, ver "Security model"): TOCTOU entre checagem e escrita só é explorável pelo mesmo usuário (diretórios 0700 do próprio dono); config symlinkada não é escrita; sem `chmod` em alguns FS a criação falha com erro claro. O Codex fez revisão **estática**; não rodou os testes.
 - **Limite conhecido**: `launch --api-key KEY` ainda expõe a chave no argv **da própria CLI** durante o comando. Preferir `strata-optmus config set server.api_key ...`. Documentado em `docs/CLI-OPTMUS.md`.
 
 **PKGBUILD (`1c47c5d`)**: `nvcc` 12.8 com o `g++` padrão (GCC 16) falha com rc=1 (testado aqui). Antes o PKGBUILD só passava `g++-14` se existisse e seguia no meio da compilação; agora `STRATA_OPTMUS_CUDA=on` aborta cedo e `auto` cai para CPU-only com aviso. `optdepends` do `cuda` corrigido (o `cuda` do repositório Arch é 13.x e não gera sm_60; precisa CUDA 12.x em `/opt/cuda-12.x`). `.SRCINFO` regenerado e conferido com `makepkg --printsrcinfo`; `namcap PKGBUILD` limpo.
@@ -125,10 +129,17 @@ Varredura de `git grep` nos arquivos rastreados: **nenhuma string em formato de 
 - O script usa o **preset real `p100-sm60`** (com `-DCMAKE_CUDA_COMPILER`/`CUDAToolkit_ROOT` sobrescrevendo o `/opt/cuda-12.8` do preset), compila `strata` + `strata-optmus` + `strata-gguf` (213 passos de ninja; `all` tem 1060), mais `strata_optmus_cli_test`, `ksigns_lut_sm60_test`, `h2_expert_layout_test`; **verifica com `cuobjdump --list-elf` que há imagem `sm_60` no binário**; roda `strata-optmus version --json` e o ctest host-only.
 - Evidência de configuração (real, local): `cmake --preset p100-sm60` **configurou com sucesso** em 2,8 s ("CUDA enabled, arch 60", "strata-optmus CLI: ON (backend=cuda-sm60, geometry=q4_lite)"). Descoberta: o `strata` linka `cudart_static`, `cudadevrt`, `libcublas`, `libcublasLt` e `libcuda` (stub).
 
-**Compilação CUDA real (20/12, `JOBS=6`, `USE_CCACHE=1`, nvcc 12.8.61 + g++-14, host sem GPU):** iniciada com `CUDA_ROOT=/opt/cuda-12.8 JOBS=6 USE_CCACHE=1 .github/scripts/cuda12_sm60_compile.sh`, log em `/tmp/claude-1000/s/714267945932/scratchpad/cuda_build.log`. No momento desta escrita estava em **115/213 passos, 0 erros**, ainda **SEM resultado final: não declarar sucesso**. Procure no log as linhas `SCRIPT_EXIT=`, `sm_60 ELF images embedded in strata:` e `cuda12_sm60_compile: OK`; se `SCRIPT_EXIT=0` e o contador de ELF sm_60 for > 0, a seção abaixo pode ser atualizada para "compila, linka e contém SASS sm_60" (ainda sem executar em GPU). Nota de recurso: o host tem 32 núcleos mas só 15,8 GB de RAM e ~8-10 GB de swap já em uso; por isso `-j6`, não `-j32` (cada `nvcc` usa 1-3 GB).
+**Compilação CUDA real — CONCLUÍDA (20/12/2026, host sem GPU, nvcc 12.8.61 + g++-14, `/opt/cuda-12.8`, `JOBS=6`, ccache):**
+`CUDA_ROOT=/opt/cuda-12.8 JOBS=6 USE_CCACHE=1 .github/scripts/cuda12_sm60_compile.sh` compilou e linkou os **213 passos** (`strata`, `strata-optmus`, `strata-gguf`) sem erro de compilação. Evidência impressa pelo próprio script e conferida por mim depois:
+- `cuobjdump --list-elf build/p100-sm60/strata` → **63 imagens ELF `sm_60`**, nenhuma outra arquitetura. O binário `strata` tem ~141 MB.
+- `strata-optmus version --json` → `"backend":"cuda-sm60","geometry":"q4_lite"`.
+- `ldd strata`: `libcudart.so.12`, `libcublas.so.12`, `libcublasLt.so.12` (dinâmicos, de `/opt/cuda-12.8/lib64`) e `libcuda.so.1 => not found` (esperado aqui: **não há driver NVIDIA neste host**). O **CLI não linka CUDA** (0 libs CUDA). Conclusão para o pacote: o runtime exige o driver NVIDIA (para `libcuda`) e o cuBLAS 12 (pacote `cuda`/`cublas` 12.x); isso precisa constar nas dependências do PKGBUILD CUDA (verificar).
+- Testes host-only na árvore CUDA: ksigns_lut_sm60_test, h2_expert_layout_test e os 6 `strata_optmus_*` → **8/8 passaram**, mas só depois de duas correções (o 1º run deu 6/8, script saiu com 8): (a) `strata_optmus_e2e_test` assumia que não existe `strata` ao lado do CLI (na árvore CUDA existe, e o resolvedor o acha de propósito): corrigido rodando uma cópia do CLI de um diretório vazio; (b) `strata_optmus_security_test` falhou no caso novo de credencial herdada do shell porque o binário foi compilado antes da correção — o que também serviu de **teste de mutação** (ver 4).
+- **Não é prova de funcionamento**: nada foi executado em GPU. Compilar para `sm_60` não valida correção numérica, desempenho nem a escolha de kernel em P100. As ~850 etapas restantes de `all` (testes GPU) não foram compiladas.
+- Pressão de memória: com 15,8 GB de RAM o swap chegou a ~14,4/16,4 GB durante os `.cu` grandes do `qwen35` (`q36_engine.cu`), mesmo com `-j6`. Não aumentar o paralelismo neste host.
+- Achado de empacotamento (**novo**): na árvore CUDA, `ggml-cpu` é compilado e linkado no `strata` com **`-march=native`** (15 compilações; `GGML_NATIVE=ON`, inclui AMX/AVX-512). O PKGBUILD compila na máquina do usuário, então o binário é nativo dela e funciona; mas um pacote construído numa CPU e instalado noutra mais antiga pode dar **SIGILL**. Decisão pendente (não alterada, sem testar efeito em desempenho): `-DGGML_NATIVE=OFF` para pacotes redistribuíveis ou documentar que o pacote só vale para a CPU de build. A correção anterior desta nota ("o release não compila o ggml-cpu vendorizado") vale só para a configuração CPU do CLI, não para o alvo `strata` CUDA.
 
-**NÃO feito / NÃO validado (conferir a nota acima antes de confiar nesta lista):**
-- **Nenhuma compilação CUDA real tinha sido concluída quando esta lista foi escrita.** O configure passou; a compilação (nvcc 12.8.61 + g++-14, `-j2`) estava planejada e **não foi executada** (aguardava o ctest sanitizado liberar CPU/RAM). **Não declarar "compila para sm_60" até alguém rodar**: `CUDA_ROOT=/opt/cuda-12.8 JOBS=2 .github/scripts/cuda12_sm60_compile.sh` (um build por vez; no host com 16 GB cai para `JOBS=1` se houver swap).
+**NÃO feito / NÃO validado:**
 - O job `cuda12-sm60-compile` **nunca rodou em CI** (é manual: *Actions → optmus-ci → Run workflow*). Nomes de pacote apt (`g++-14`, `gcc-14`, `ccache`) no Ubuntu 24.04 da imagem **não foram verificados** por mim; o job anterior tinha a mesma suposição.
 - Ainda não compilados sob sm_60: os ~850 passos restantes de `all` (testes GPU etc.).
 
@@ -137,17 +148,18 @@ Rastreado: 9846 arquivos, **180,1 MB**; `.git` 58 MB (pack 55,96 MiB, ~23 commit
 
 ## 8. ETAPA 7 (restante) — Pendências de pacote Arch
 - Executar um `makepkg` real em CPU-only (`STRATA_OPTMUS_CUDA=off`) com fonte local (`git+file://...`) num diretório temporário, rodar `namcap` no `.pkg.tar.zst` e inspecionar `pacman -Qlp` para confirmar que nada colide com `/usr/bin/strata` (o `test_pkgbuild.py` atual é só estático). Nada disso foi executado.
-- Decidir sobre `-march=native` do ggml-cpu no pacote.
+- Decidir sobre `-march=native` do ggml-cpu no pacote (**confirmado presente** no alvo `strata` CUDA, ver seção 6) e declarar as dependências de runtime `libcuda`/cuBLAS 12 no PKGBUILD CUDA.
 
 ## 9. ETAPA 9 — Otimizações P100 preservadas / riscos de memória
 - Nenhuma otimização P100 foi removida ou tornada padrão: os 18 switches (`STRATA_IQ_SM60_IMPL`, `..._SMEM_GRID`, `..._SMEM_SIGNS`, `P100_PREFILL_FAST`, `PF_H2_SM60`, `HGEMM_SM60`, `ATTN_SM60_HFMA2`, `SCORES_DX_HFMA2`, `Q8_SM60_HFMA2`, `GR_Q8_SM60=12`, `MTP_HC_Q8`, `MTP_PENALTY`, `MTP_PENALTY_TEMP`, `DF2_HFMA2`, `DF2_HEAD_Q4`, `NVFP4_SM60`, `NVFP4_AVX2_PACKED`, `KQ256`) continuam **opt-in**; o baseline do benchmark/paridade os remove do ambiente. Apenas registrados em `settings-register.json` (status `opt-in`, dono `p100-sm60`).
 - **Não prometer 256K de contexto com KV Q4 em 16 GB de VRAM**: é alvo de validação, não garantia. O orçamento de memória do Qwen4-35B ISTA na P100 16 GB é apertado e **não foi medido** (sem GPU; o benchmark não amostra VRAM).
 
 ## 10. Testes executados (honestamente)
-- `ctest -R optmus` na árvore normal (`build/p100-optmus-cpu`): **5/5 passaram** após as ETAPAS 2–4 (antes do endurecimento de segurança). **A árvore normal NÃO foi reconstruída com o código de segurança**; execute `cmake --build --preset p100-optmus-cpu && ctest --preset p100-optmus-cpu` (agora são 6 testes `strata_optmus_*`).
-- Árvore sanitizada: os 6 `strata_optmus_*` **passaram** (cli 141 checks, e2e, benchmark, security, pkgbuild, parity). Suite completa sanitizada: 246 pass / 10 skip / 6 fail (ver 5.2).
+- Árvore normal (`build/p100-optmus-cpu`), **reconstruída com o código final**: `ctest --preset p100-optmus-cpu` → **6/6**; `strata_optmus_cli_test` 144 checks, 0 falhas.
+- Árvore CUDA `p100-sm60`: build de 213 passos OK + 8/8 testes host-only (seção 6).
+- Árvore sanitizada: suíte completa **262/262** (252 executados + 10 skipped), 940 s, após as correções de UBSan (5.2); depois disso o CLI mudou (item 4) e os 6 `strata_optmus_*` foram reexecutados sob ASan+UBSan: 6/6.
 - `tools/check --only docs`: 7/7 (local e clone raso). `makepkg --printsrcinfo` == `.SRCINFO`; `namcap PKGBUILD` sem saída; `bash -n` em PKGBUILD/wrapper/completion/script de CI; YAML do workflow válido (PyYAML; sem `actionlint`/`shellcheck` no host).
-- **Não executado:** compilação CUDA sm_60, makepkg real, job de CI novo (nenhum), qualquer coisa em GPU, `py-tests` upstream completos (44 min).
+- **Não executado:** makepkg real, job de CI novo (nenhum), qualquer coisa em GPU, `py-tests` upstream completos (44 min).
 
 ## 11. Decisões importantes
 - Não regenerar `settings-register.json` com `--no-git` (apaga campos de histórico): enxerto das 44 entradas.
@@ -161,11 +173,14 @@ Rastreado: 9846 arquivos, **180,1 MB**; `.git` 58 MB (pack 55,96 MiB, ~23 commit
 ## 12. Como retomar (ordem sugerida)
 1. `git status`; revisar e commitar o que sobrou (`ci(sm60): ...`, este handoff). **Não dar push sem decisão do usuário.**
 2. UBSan (5.2): **concluído** para CPU (262/262). Só refazer se tocar em código de quantização/CPU (`ctest --preset p100-optmus-cpu-san`, ~16 min).
-3. Compilação CUDA real: `CUDA_ROOT=/opt/cuda-12.8 JOBS=2 .github/scripts/cuda12_sm60_compile.sh` (**um build por vez**, `/opt/cuda` é 13.5 e NÃO serve; log em arquivo, monitorar swap). Só então afirmar "compila para sm_60".
+3. Compilação CUDA: **feita** (seção 6). Repetir só se mudar CUDA/CMake: `CUDA_ROOT=/opt/cuda-12.8 JOBS=6 .github/scripts/cuda12_sm60_compile.sh` (**um build por vez**, `/opt/cuda` é 13.5 e NÃO serve; log em arquivo, monitorar swap).
 4. `makepkg` real em CPU-only e `namcap` no pacote (seção 8).
-5. Rebuild da árvore normal e `ctest --preset p100-optmus-cpu` (6 testes).
+5. (feito) árvore normal reconstruída e 6/6.
 6. Com a **P100 física**: `tools/p100_parity_matrix.py` (calibrar `--logit-tol` com `baseline_repeat`), `strata-optmus benchmark --suite engine` com repetições, amostragem de VRAM (não existe), validar orçamento de memória do Qwen4-35B ISTA e a viabilidade de contexto longo com KV quantizado.
 7. Rodar manualmente no GitHub o job `cuda12-sm60-compile` (e `cpu-sanitizers-full`) depois do push autorizado.
 
 ## 13. ETAPA 10 — Agentes externos
-Tentei a revisão independente (somente leitura) do endurecimento de segurança com `delegate_to_codex` e `delegate_to_opencode`: **ambos falharam com `ENOENT: Agent binary not found`** (`/home/wesio/.npm-global/bin/codex-acp` e `.../opencode`). Nenhuma revisão externa ocorreu; as correções de segurança foram revisadas só por mim e cobertas por testes (incl. teste de mutação). Para retomar: instalar/restaurar esses binários e pedir revisão de `engine/src/optmus_cli/xdg_paths.cpp` e `process_mgr.cpp`, com foco em TOCTOU (`O_NOFOLLOW` só protege o último componente do caminho; um symlink em diretório-pai só é explorável pelo mesmo usuário, pois os diretórios são 0700 e do próprio dono) e regressões (log dir symlinkado para outro disco é aceito; config symlinkada para um repositório de dotfiles agora é **recusada** por `write_file_atomic`, comportamento deliberado que pode surpreender: documentar ou relaxar se for um uso legítimo).
+- **Codex (`delegate_to_codex`, somente leitura): usado com sucesso** na revisão independente do endurecimento de segurança (seção 4). A 1ª tentativa falhou com `ENOENT` porque `~/.npm-global/bin/codex-acp` ainda não existia (foi criado pelo usuário às 20:06, depois); com o usuário autorizando ("Pode usar Codex-acp") a 2ª tentativa funcionou e achou 1 defeito real (alta severidade) + 4 melhorias, todos verificados por mim no código antes de agir. Sem segredos no prompt.
+- **OpenCode (`delegate_to_opencode`)**: falhou com `ENOENT` (`~/.npm-global/bin/opencode` não existe; há `/usr/bin/opencode`, mas o MCP aponta para o caminho acima). **Não usado.**
+- **OMP (`delegate_to_omp`)**: não usado (o trabalho foi todo local e dependia de builds e testes que eu mesmo precisava rodar e validar).
+- Para uma revisão futura: Codex em `engine/src/optmus_cli/xdg_paths.cpp` e `process_mgr.cpp` de novo depois de qualquer mudança em arquivos sensíveis.
