@@ -1,4 +1,5 @@
 #include "commands.hpp"
+#include "bench.hpp"
 #include "config.hpp"
 #include "engine_resolver.hpp"
 #include "hardware.hpp"
@@ -8,6 +9,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -169,19 +171,33 @@ void print_subcommand_help(const std::string& cmd) {
             "  --json     Emit machine-readable JSON output\n");
     } else if (cmd == "benchmark") {
         std::printf(
-            "Usage: strata-optmus benchmark [options] [-- <extra args>]\n\n"
-            "Run reproducible benchmarks without fabricating hardware metrics.\n\n"
+            "Usage: strata-optmus benchmark [options] [-- <extra engine args>]\n\n"
+            "Run reproducible benchmarks. Every number comes from the engine's own output; nothing is estimated.\n"
+            "The child starts from a clean baseline: all experimental P100 STRATA_* switches are removed from its\n"
+            "environment, then --kernel sets STRATA_IQ_SM60_IMPL (xmad/hfma2). 'default' is the stock path.\n\n"
             "Options:\n"
-            "  --suite NAME      cpu | engine | nemochonk (default: engine)\n"
-            "  --model PATH      Model path for engine/nemochonk suites\n"
-            "  --kernel MODE     default | xmad | hfma2\n"
-            "  --pp CSV          Prefill lengths (default: 512,2048)\n"
-            "  --tg N            Decode tokens (default: 128)\n"
-            "  --repeats N       Number of repeats (default: 1)\n"
-            "  --save PATH       Save JSON report to PATH\n"
-            "  --dry-run         Show benchmark plan without running\n"
-            "  --json            Emit machine-readable JSON output\n"
-            "  -h, --help        Show this help\n");
+            "  --suite NAME        engine (default) | nemochonk | cpu\n"
+            "  --model PATH        GGUF model (engine/nemochonk); falls back to model.path in config.toml\n"
+            "  --kernel MODE       default | xmad | hfma2\n"
+            "  --tokens CSV        Explicit prompt token ids, e.g. \"1,2,3,4\" (engine suite)\n"
+            "  --tokens-file PATH  Prompt token ids from a file (engine suite; max 8 MiB)\n"
+            "  --pp CSV            Synthetic prefill lengths (default 512,2048); one engine run per length.\n"
+            "                      Not allowed together with --tokens/--tokens-file\n"
+            "  --tg N              Tokens to decode per run (--max-new, default 128)\n"
+            "  --repeats N         Independent engine runs per prompt, 1..100 (default 1)\n"
+            "  --context N         Context size (default: hardware.context_size); must fit prefill+decode\n"
+            "  --kv TYPE           KV cache type (default: hardware.kv_cache)\n"
+            "  --timeout SEC       Per-run timeout (default 900)\n"
+            "  --engine-bin PATH   Engine executable (default: resolved like 'launch')\n"
+            "  --cpu-bench-bin P   Executable for --suite cpu (functional *_test binaries are refused)\n"
+            "  --allow-no-gpu      Run even without an NVIDIA GPU; the report records gpu_available=false\n"
+            "  --save PATH         Save the JSON report to PATH\n"
+            "  --dry-run           Validate inputs and print the plan without running\n"
+            "  --json              Emit machine-readable JSON\n"
+            "  -h, --help          Show this help\n"
+            "\nReported per prompt: prefill and decode tok/s (mean/min/max/stddev over repeats), time to first token,\n"
+            "peak RSS of the engine process, effective kernel and environment, context, KV type and commit.\n"
+            "VRAM is not sampled (reported as null).\n");
     } else if (cmd == "config") {
         std::printf(
             "Usage: strata-optmus config <subcommand> [args] [options]\n\n"
@@ -1220,18 +1236,96 @@ int cmd_status(int argc, char** argv, const XdgPaths& xdg) {
     return 0;
 }
 
+namespace {
+
+struct BenchRun {
+    int run = 0;
+    int pp = 0;
+    int64_t prompt_tokens = 0;
+    int exit_code = -1;
+    std::string status = "not_run";  // ok | failed | timeout | no_metrics | not_run
+    std::string note;
+    double wall_ms = 0.0;
+    int64_t max_rss_kib = 0;
+    bool have_prefill = false, have_decode = false;
+    double prefill_tps = 0.0, decode_tps = 0.0, ttft_ms = -1.0;
+    int64_t prefill_tokens = 0, decode_tokens = 0;
+    std::string hit_pct;  // nemochonk only
+};
+
+struct BenchCase {
+    int pp = 0;
+    std::string prompt_source;  // explicit-tokens | tokens-file | synthetic | engine-internal
+    std::vector<int64_t> tokens;
+    std::string tokens_file;  // set when the prompt is passed by file
+    std::vector<std::string> argv;
+    std::vector<BenchRun> runs;
+};
+
+std::string stats_json(const Stats& s) {
+    JsonBuilder jb;
+    jb.begin_object();
+    jb.field_int("n", s.n);
+    jb.field_double("mean", s.mean, 3);
+    jb.field_double("min", s.min, 3);
+    jb.field_double("max", s.max, 3);
+    jb.field_double("stddev", s.stddev, 3);
+    jb.end_object();
+    return jb.str();
+}
+
+std::string run_json(const BenchRun& r, bool nemo) {
+    JsonBuilder jb;
+    jb.begin_object();
+    jb.field_int("run", r.run);
+    jb.field_str("status", r.status);
+    jb.field_int("exit_code", r.exit_code);
+    if (!r.note.empty()) jb.field_str("note", r.note);
+    jb.field_double("wall_ms", r.wall_ms, 1);
+    jb.field_int("max_rss_mib", r.max_rss_kib / 1024);
+    if (r.have_prefill) {
+        jb.field_int("prefill_tokens", r.prefill_tokens);
+        jb.field_double("prefill_tps", r.prefill_tps, 2);
+    } else {
+        jb.field_null("prefill_tps");
+    }
+    if (r.ttft_ms >= 0.0) jb.field_double("ttft_ms", r.ttft_ms, 1);
+    if (r.have_decode) {
+        jb.field_int("decode_tokens", r.decode_tokens);
+        jb.field_double("decode_tps", r.decode_tps, 2);
+    } else {
+        jb.field_null("decode_tps");
+    }
+    if (nemo && !r.hit_pct.empty()) jb.field_str("vram_expert_hit_pct", r.hit_pct);
+    jb.end_object();
+    return jb.str();
+}
+
+bool is_safe_word(const std::string& s) {
+    if (s.empty() || s.size() > 32) return false;
+    for (char c : s) {
+        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '.' && c != '-') return false;
+    }
+    return s[0] != '-';
+}
+
+}  // namespace
+
 int cmd_benchmark(int argc, char** argv, const XdgPaths& xdg, const EnvMap& env) {
     std::string suite = "engine";
-    std::string model;
-    std::string kernel = "default";
-    std::string pp = "512,2048";
-    int tg = 128;
-    int repeats = 1;
+    std::string model, kernel = "default", pp_csv, kv_override, engine_bin_override, cpu_bench_bin;
+    std::string tokens_csv, tokens_file;
+    bool have_pp = false, have_tokens = false, have_tokens_file = false, have_context = false, have_kv = false;
+    int tg = 128, repeats = 1, timeout_s = 900;
+    int64_t context_override = 0;
     std::string save_path;
-    bool dry_run = false;
-    bool as_json = false;
-    bool ok = true;
+    bool dry_run = false, as_json = false, allow_no_gpu = false, ok = true;
     std::vector<std::string> extra;
+
+    auto bad = [&](const std::string& msg) {
+        std::fprintf(stderr, "error: %s\n", msg.c_str());
+        return rc_of(ExitCode::InvalidUsage);
+    };
 
     for (int i = 0; i < argc; ++i) {
         std::string a = argv[i];
@@ -1243,154 +1337,422 @@ int cmd_benchmark(int argc, char** argv, const XdgPaths& xdg, const EnvMap& env)
         else if (a == "--suite") suite = require_arg(argc, argv, i, "--suite", ok);
         else if (a == "--model") model = require_arg(argc, argv, i, "--model", ok);
         else if (a == "--kernel") kernel = require_arg(argc, argv, i, "--kernel", ok);
-        else if (a == "--pp") pp = require_arg(argc, argv, i, "--pp", ok);
-        else if (a == "--tg") {
+        else if (a == "--engine-bin") engine_bin_override = require_arg(argc, argv, i, "--engine-bin", ok);
+        else if (a == "--cpu-bench-bin") cpu_bench_bin = require_arg(argc, argv, i, "--cpu-bench-bin", ok);
+        else if (a == "--pp") { pp_csv = require_arg(argc, argv, i, "--pp", ok); have_pp = true; }
+        else if (a == "--tokens") { tokens_csv = require_arg(argc, argv, i, "--tokens", ok); have_tokens = true; }
+        else if (a == "--tokens-file") { tokens_file = require_arg(argc, argv, i, "--tokens-file", ok); have_tokens_file = true; }
+        else if (a == "--kv") { kv_override = require_arg(argc, argv, i, "--kv", ok); have_kv = true; }
+        else if (a == "--context") {
+            std::string s = require_arg(argc, argv, i, "--context", ok);
+            if (!ok || !parse_i64_arg(s, "--context", context_override) || context_override < 2) return rc_of(ExitCode::InvalidUsage);
+            have_context = true;
+        } else if (a == "--tg") {
             std::string s = require_arg(argc, argv, i, "--tg", ok);
-            if (!ok || !parse_int_arg(s, "--tg", tg) || tg < 1) return rc_of(ExitCode::InvalidUsage);
+            if (!ok || !parse_int_arg(s, "--tg", tg) || tg < 1 || tg > 1000000) return bad("--tg must be 1..1000000");
         } else if (a == "--repeats") {
             std::string s = require_arg(argc, argv, i, "--repeats", ok);
-            if (!ok || !parse_int_arg(s, "--repeats", repeats) || repeats < 1) return rc_of(ExitCode::InvalidUsage);
+            if (!ok || !parse_int_arg(s, "--repeats", repeats) || repeats < 1 || repeats > 100) return bad("--repeats must be 1..100");
+        } else if (a == "--timeout") {
+            std::string s = require_arg(argc, argv, i, "--timeout", ok);
+            if (!ok || !parse_int_arg(s, "--timeout", timeout_s) || timeout_s < 1 || timeout_s > 86400) return bad("--timeout must be 1..86400 seconds");
         } else if (a == "--save") save_path = require_arg(argc, argv, i, "--save", ok);
         else if (a == "--dry-run") dry_run = true;
+        else if (a == "--allow-no-gpu") allow_no_gpu = true;
         else if (a == "--json") as_json = true;
         else { std::fprintf(stderr, "error: unknown option '%s'\n", a.c_str()); return rc_of(ExitCode::InvalidUsage); }
         if (!ok) return rc_of(ExitCode::InvalidUsage);
     }
 
-    if (suite != "cpu" && suite != "engine" && suite != "nemochonk") {
-        std::fprintf(stderr, "error: --suite must be cpu, engine, or nemochonk\n");
-        return rc_of(ExitCode::InvalidUsage);
+    // ---- Validation: nothing starts on invalid input -------------------------------------------------------
+    if (suite != "cpu" && suite != "engine" && suite != "nemochonk") return bad("--suite must be cpu, engine, or nemochonk");
+    BenchEnv benv;
+    {
+        std::string e;
+        if (!build_bench_env(kernel, env, benv, e)) return bad("--kernel must be default, xmad, or hfma2");
     }
-    if (kernel != "default" && kernel != "xmad" && kernel != "hfma2") {
-        std::fprintf(stderr, "error: --kernel must be default, xmad, or hfma2\n");
-        return rc_of(ExitCode::InvalidUsage);
+    if (have_tokens && have_tokens_file) return bad("supply --tokens or --tokens-file, not both");
+    const bool explicit_prompt = have_tokens || have_tokens_file;
+    if (explicit_prompt && suite != "engine") return bad("--tokens/--tokens-file are only valid for --suite engine (nemochonk builds its own prompts)");
+    if (explicit_prompt && have_pp) return bad("--pp cannot be combined with --tokens/--tokens-file: the prompt length is the number of token ids given");
+    if (suite == "cpu" && (have_pp || have_kv || have_context)) return bad("--pp/--kv/--context do not apply to --suite cpu");
+    if (have_kv && !is_safe_word(kv_override)) return bad("--kv value is not valid");
+    for (const auto& x : extra) {
+        static const char* kControlled[] = {"--tokens", "--tokens-file", "--max-new", "--native", "--model", "--serve",
+                                            "--stats", "--bench", "--pp", "--tg", "--repeats"};
+        for (const char* c : kControlled) {
+            if (x == c) return bad("'" + x + "' is controlled by 'benchmark' and cannot be passed after '--'; use the matching benchmark option");
+        }
     }
 
     Config cfg;
     bool existed = false;
     std::string cfg_err;
     load_config_file(xdg.config_file, cfg, existed, cfg_err);
+
+    std::vector<int64_t> explicit_tokens;
+    std::string tokens_err;
+    if (have_tokens && !parse_token_list(tokens_csv, explicit_tokens, tokens_err)) return bad("--tokens: " + tokens_err);
+    if (have_tokens_file && !load_token_file(tokens_file, explicit_tokens, tokens_err)) return bad("--tokens-file: " + tokens_err);
+
+    std::vector<int> pp_list;
+    if (!explicit_prompt && suite != "cpu") {
+        std::string e;
+        if (!parse_pp_list(have_pp ? pp_csv : "512,2048", pp_list, e)) return bad(e);
+    }
+    if (explicit_prompt) pp_list = {static_cast<int>(explicit_tokens.size())};
+
+    if (model.empty()) model = cfg.model.path;
+    const int64_t context = have_context ? context_override : cfg.hardware.context_size;
+    const std::string kv = have_kv ? kv_override : cfg.hardware.kv_cache;
+    if (suite != "cpu") {
+        int64_t need = 0;
+        for (int p : pp_list) need = std::max<int64_t>(need, static_cast<int64_t>(p) + tg);
+        if (need > context) {
+            return bad("context " + std::to_string(context) + " is too small for prefill+decode " + std::to_string(need) +
+                       " tokens; raise --context or lower --pp/--tg");
+        }
+    }
+
     HardwareInfo hw = detect_hardware(cfg.general.python_bin);
-    ResolvedPaths paths = resolve_paths(cfg, LaunchOverrides{}, env, get_self_exe_path());
+    LaunchOverrides ov;
+    if (!engine_bin_override.empty()) { ov.has_engine_bin = true; ov.engine_bin = engine_bin_override; }
+    ResolvedPaths paths = resolve_paths(cfg, ov, env, get_self_exe_path());
 
-    auto emit = [&](bool run_ok, const std::string& status, const std::string& msg,
-                    const std::vector<std::string>& cmd_argv, int exit_code, const std::string& raw_out) {
-        JsonBuilder jb;
-        jb.begin_object();
-        jb.field_bool("ok", run_ok);
-        jb.field_bool("dry_run", dry_run);
-        jb.field_str("suite", suite);
-        jb.field_str("kernel", kernel);
-        jb.field_str("pp", pp);
-        jb.field_int("tg", tg);
-        jb.field_int("repeats", repeats);
-        jb.field_bool("gpu_available", !hw.gpus.empty());
-        jb.field_str("status", status);
-        jb.field_str("message", msg);
-        jb.field_str_array("argv", cmd_argv);
-        jb.field_int("command_exit_code", exit_code);
-        jb.field_str("timestamp_utc", current_iso_utc());
-        jb.field_str("commit", STRATA_OPTMUS_GIT_COMMIT);
-        jb.field_str("output_excerpt", raw_out.size() > 4096 ? raw_out.substr(0, 4096) : raw_out);
-        jb.end_object();
-        const std::string json_str = jb.str() + "\n";
+    std::vector<std::string> warnings;
+    if (suite != "cpu" && model.empty()) {
+        if (!dry_run) return bad("--model is required (or set model.path in config.toml)");
+        warnings.push_back("no --model given; the plan omits it");
+    }
+    if (suite != "cpu" && !model.empty() && !dry_run) {
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(model, ec)) return bad("model '" + model + "' is not a readable file");
+    }
+    if (suite == "cpu") {
+        if (cpu_bench_bin.empty()) {
+            return bad("--suite cpu needs --cpu-bench-bin PATH: this tree has no stock CPU benchmark executable, and unit tests (*_test) are functional checks, not benchmarks");
+        }
+        const std::string base = std::filesystem::path(cpu_bench_bin).filename().string();
+        if (base.size() >= 5 && base.compare(base.size() - 5, 5, "_test") == 0) {
+            return bad("'" + base + "' is a functional test, not a benchmark; refusing to report it as a performance measurement");
+        }
+    }
 
-        if (!dry_run && !save_path.empty()) {
-            std::string werr;
-            write_file_atomic(save_path, json_str, werr);
+    // ---- Plan -----------------------------------------------------------------------------------------------
+    const std::string engine_exe = !paths.engine_bin.empty() ? paths.engine_bin : "strata-optmus-engine";
+    std::vector<BenchCase> cases;
+    if (suite == "engine") {
+        for (int p : pp_list) {
+            BenchCase c;
+            c.pp = p;
+            if (explicit_prompt) {
+                c.tokens = explicit_tokens;
+                c.prompt_source = have_tokens_file ? "tokens-file" : "explicit-tokens";
+            } else {
+                c.tokens = synth_prompt(p);
+                c.prompt_source = "synthetic";
+            }
+            const std::string csv = join_tokens(c.tokens);
+            c.argv = {engine_exe};
+            if (!model.empty()) { c.argv.push_back("--native"); c.argv.push_back(model); }
+            if (csv.size() <= 4096) {
+                c.argv.push_back("--tokens");
+                c.argv.push_back(csv);
+            } else {
+                c.tokens_file = xdg.bench_dir + "/prompts/" + (explicit_prompt ? "explicit" : "synthetic-pp" + std::to_string(p)) + ".tokens";
+                c.argv.push_back("--tokens-file");
+                c.argv.push_back(c.tokens_file);
+            }
+            for (const char* f : {"--max-new"}) { c.argv.push_back(f); c.argv.push_back(std::to_string(tg)); }
+            c.argv.push_back("--max-context"); c.argv.push_back(std::to_string(context));
+            c.argv.push_back("--kv"); c.argv.push_back(kv);
+            c.argv.push_back("--greedy");
+            c.argv.push_back("--stats");
+            for (const auto& x : extra) c.argv.push_back(x);
+            cases.push_back(std::move(c));
         }
-        if (as_json) {
-            std::printf("%s", json_str.c_str());
-        } else {
-            std::printf("benchmark [%s] status=%s kernel=%s gpu=%s\n",
-                        suite.c_str(), status.c_str(), kernel.c_str(), hw.gpus.empty() ? "unavailable" : "detected");
-            std::printf("  %s\n", msg.c_str());
-            if (!raw_out.empty()) std::printf("%s\n", raw_out.c_str());
-        }
+    } else if (suite == "nemochonk") {
+        BenchCase c;
+        c.pp = 0;
+        c.prompt_source = "engine-internal";
+        const std::string bin = paths.nemochonk_bin.empty() ? "strata-nemochonk-p100" : paths.nemochonk_bin;
+        std::string csv;
+        for (size_t i = 0; i < pp_list.size(); ++i) csv += (i ? "," : "") + std::to_string(pp_list[i]);
+        c.argv = {bin, "--bench", "--pp", csv, "--tg", std::to_string(tg), "--repeats", std::to_string(repeats),
+                  "--ctx", std::to_string(context)};
+        if (!model.empty()) { c.argv.push_back("--model"); c.argv.push_back(model); }
+        for (const auto& x : extra) c.argv.push_back(x);
+        cases.push_back(std::move(c));
+    } else {
+        BenchCase c;
+        c.prompt_source = "none";
+        c.argv = {cpu_bench_bin};
+        for (const auto& x : extra) c.argv.push_back(x);
+        cases.push_back(std::move(c));
+    }
+
+    std::string overall_status = dry_run ? "dry_run" : "completed";
+    std::string message = dry_run ? (hw.gpus.empty() ? "plan only; real GPU benchmark requires Tesla P100 hardware"
+                                                      : "plan only; ready to execute on the detected GPU")
+                                  : "benchmark finished";
+    int rc = 0;
+    bool run_ok = true;
+    const bool nemo = suite == "nemochonk";
+
+    auto finish_with = [&](const std::string& status, const std::string& msg, ExitCode code) {
+        overall_status = status;
+        message = msg;
+        run_ok = false;
+        rc = rc_of(code);
     };
 
-    if (suite == "cpu") {
-        // Look for real local CPU parity/bench executables next to binary or in build dirs.
-        const std::string self_dir = std::filesystem::path(get_self_exe_path()).parent_path().string();
-        std::vector<std::string> cands = {
-            self_dir + "/strata_optmus_cli_test",
-            "build/cpu/kq_cpu_bench",
-            "build/sm60/kq_cpu_bench",
-            "build/cpu/quant_bench",
-            "build/sm60/quant_bench",
-        };
-        std::string bin;
-        for (const auto& c : cands) {
-            if (is_executable_file(c)) { bin = c; break; }
+    // ---- Execution ------------------------------------------------------------------------------------------
+    if (!dry_run) {
+        if (suite != "cpu" && hw.gpus.empty() && !allow_no_gpu) {
+            finish_with("hardware_unavailable",
+                        "no active NVIDIA GPU detected; refusing to fabricate benchmark numbers (validate on Tesla P100; --allow-no-gpu runs the engine anyway and records gpu_available=false)",
+                        ExitCode::HardwareUnavailable);
+        } else if ((suite == "engine" && paths.engine_bin.empty()) || (nemo && paths.nemochonk_bin.empty())) {
+            finish_with("missing_dependency", "required engine binary is not installed", ExitCode::MissingDependency);
+        } else if (suite == "cpu" && !is_executable_file(cpu_bench_bin)) {
+            finish_with("missing_dependency", "'" + cpu_bench_bin + "' is not an executable file", ExitCode::MissingDependency);
         }
-        if (dry_run) {
-            emit(true, "dry_run", "would run local CPU benchmark target if built",
-                 bin.empty() ? std::vector<std::string>{"kq_cpu_bench"} : std::vector<std::string>{bin}, 0, "");
-            return 0;
-        }
-        if (bin.empty()) {
-            emit(false, "missing_dependency", "no local CPU benchmark executable found (build kq_cpu_bench or quant_bench first)", {}, 3, "");
-            return rc_of(ExitCode::MissingDependency);
-        }
-        std::string out, rerr;
-        int rc = -1;
-        auto t0 = std::chrono::steady_clock::now();
-        bool ran = run_command_capture({bin}, out, rc, rerr, 60000);
-        double elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        if (!ran) {
-            emit(false, "error", rerr, {bin}, rc, out);
-            return rc_of(ExitCode::RuntimeError);
-        }
-        std::ostringstream msg;
-        msg << "executed " << bin << " in " << static_cast<int64_t>(elapsed_ms) << " ms (no GPU metrics fabricated)";
-        emit(rc == 0, rc == 0 ? "completed" : "failed", msg.str(), {bin}, rc, out);
-        return rc == 0 ? 0 : rc_of(ExitCode::RuntimeError);
     }
 
-    // GPU suites: engine / nemochonk
-    std::vector<std::string> cmd_argv;
-    if (suite == "nemochonk") {
-        std::string bin = paths.nemochonk_bin.empty() ? "strata-nemochonk-p100" : paths.nemochonk_bin;
-        cmd_argv = {bin, "--bench", "--pp", pp, "--tg", std::to_string(tg), "--repeats", std::to_string(repeats)};
-        if (!model.empty()) { cmd_argv.push_back("--model"); cmd_argv.push_back(model); }
+    if (!dry_run && run_ok) {
+        // Materialise long prompts as files (a single argv entry is capped near 128 KiB by the kernel).
+        for (auto& c : cases) {
+            if (!c.tokens_file.empty()) {
+                std::string werr;
+                if (!write_file_atomic(c.tokens_file, join_tokens(c.tokens) + "\n", werr)) {
+                    finish_with("error", werr, ExitCode::RuntimeError);
+                    break;
+                }
+            }
+        }
+    }
+
+    if (!dry_run && run_ok) {
+        int failed_runs = 0;
+        for (auto& c : cases) {
+            CommandSpec spec;
+            spec.argv = c.argv;
+            spec.env = benv.set;
+            spec.unset_env = benv.unset;
+            spec.max_output_bytes = 8u << 20;
+            if (suite == "engine") {
+                for (int r = 1; r <= repeats; ++r) {
+                    BenchRun br;
+                    br.run = r;
+                    br.pp = c.pp;
+                    spec.timeout_ms = timeout_s * 1000;
+                    CommandResult res;
+                    bool launched = run_command_ex(spec, res);
+                    br.exit_code = res.exit_code;
+                    br.wall_ms = res.wall_ms;
+                    br.max_rss_kib = res.max_rss_kib;
+                    if (res.timed_out) {
+                        br.status = "timeout";
+                        br.note = "no result within " + std::to_string(timeout_s) + " s";
+                    } else if (!launched) {
+                        br.status = "failed";
+                        br.note = res.error;
+                    } else if (res.exit_code != 0) {
+                        br.status = "failed";
+                        br.note = "engine exited with status " + std::to_string(res.exit_code) + ": " +
+                                  (res.output.size() > 600 ? res.output.substr(res.output.size() - 600) : res.output);
+                    } else {
+                        EngineMetrics m;
+                        parse_engine_metrics(res.output, m);
+                        const bool need_prefill = c.tokens.size() > 1;
+                        const bool finite = std::isfinite(m.decode_tps) && std::isfinite(m.prefill_tps);
+                        if (!m.have_decode || (need_prefill && !m.have_prefill) || !finite || m.decode_tps <= 0.0) {
+                            br.status = "no_metrics";
+                            br.note = "engine exited 0 but its output carries no usable prefill/decode line";
+                        } else {
+                            br.status = "ok";
+                            br.have_prefill = m.have_prefill;
+                            br.have_decode = m.have_decode;
+                            br.prefill_tps = m.prefill_tps;
+                            br.decode_tps = m.decode_tps;
+                            br.ttft_ms = m.ttft_ms;
+                            br.prefill_tokens = m.prefill_tokens;
+                            br.decode_tokens = m.decode_tokens;
+                        }
+                    }
+                    if (br.status != "ok") ++failed_runs;
+                    c.runs.push_back(std::move(br));
+                }
+            } else if (nemo) {
+                spec.timeout_ms = static_cast<int>(std::min<int64_t>(2000000000, static_cast<int64_t>(timeout_s) * 1000 * std::max<int64_t>(1, static_cast<int64_t>(pp_list.size()) * repeats)));
+                CommandResult res;
+                bool launched = run_command_ex(spec, res);
+                if (!launched || res.exit_code != 0) {
+                    BenchRun br;
+                    br.run = 1;
+                    br.status = res.timed_out ? "timeout" : "failed";
+                    br.exit_code = res.exit_code;
+                    br.wall_ms = res.wall_ms;
+                    br.max_rss_kib = res.max_rss_kib;
+                    br.note = res.timed_out ? "timed out" : (launched ? "nemochonk exited with status " + std::to_string(res.exit_code) + ": " +
+                                  (res.output.size() > 600 ? res.output.substr(res.output.size() - 600) : res.output) : res.error);
+                    ++failed_runs;
+                    c.runs.push_back(std::move(br));
+                } else {
+                    auto rows = parse_nemochonk_table(res.output);
+                    const size_t expected = pp_list.size() * static_cast<size_t>(repeats);
+                    int idx = 0;
+                    for (const auto& row : rows) {
+                        BenchRun br;
+                        br.run = ++idx;
+                        br.pp = row.prompt_tokens;
+                        br.prompt_tokens = row.prompt_tokens;
+                        br.exit_code = 0;
+                        br.status = "ok";
+                        br.wall_ms = res.wall_ms;
+                        br.max_rss_kib = res.max_rss_kib;
+                        br.have_prefill = br.have_decode = true;
+                        br.prefill_tokens = row.prompt_tokens;
+                        br.decode_tokens = row.gen_tokens;
+                        br.prefill_tps = row.pp_tps;
+                        br.decode_tps = row.tg_tps;
+                        char hb[32];
+                        std::snprintf(hb, sizeof hb, "%.1f", row.hit_pct);
+                        br.hit_pct = hb;
+                        c.runs.push_back(std::move(br));
+                    }
+                    if (rows.size() != expected) {
+                        BenchRun br;
+                        br.run = idx + 1;
+                        br.exit_code = res.exit_code;
+                        br.status = rows.empty() ? "no_metrics" : "failed";
+                        br.note = "expected " + std::to_string(expected) + " result rows, parsed " + std::to_string(rows.size());
+                        ++failed_runs;
+                        c.runs.push_back(std::move(br));
+                    }
+                }
+            } else {
+                for (int r = 1; r <= repeats; ++r) {
+                    BenchRun br;
+                    br.run = r;
+                    spec.timeout_ms = timeout_s * 1000;
+                    CommandResult res;
+                    bool launched = run_command_ex(spec, res);
+                    br.exit_code = res.exit_code;
+                    br.wall_ms = res.wall_ms;
+                    br.max_rss_kib = res.max_rss_kib;
+                    br.status = res.timed_out ? "timeout" : (launched && res.exit_code == 0 ? "ok" : "failed");
+                    if (br.status != "ok") { br.note = res.timed_out ? "timed out" : res.error; ++failed_runs; }
+                    c.runs.push_back(std::move(br));
+                }
+            }
+        }
+        if (failed_runs > 0) {
+            finish_with("failed", std::to_string(failed_runs) + " run(s) did not produce valid measurements", ExitCode::RuntimeError);
+        }
+    }
+
+    // ---- Report ---------------------------------------------------------------------------------------------
+    JsonBuilder jb;
+    jb.begin_object();
+    jb.field_bool("ok", run_ok);
+    jb.field_bool("dry_run", dry_run);
+    jb.field_str("status", overall_status);
+    jb.field_str("message", message);
+    jb.field_str("suite", suite);
+    jb.field_str("kernel_requested", kernel);
+    jb.field_str("kernel_effective", kernel == "default" ? "stock" : kernel);
+    jb.field_str_map("env_set", benv.set);
+    jb.field_str_array("env_unset", benv.unset);
+    jb.field_int("tg", tg);
+    jb.field_int("repeats", repeats);
+    if (suite != "cpu") {
+        jb.field_int("context", context);
+        jb.field_str("kv_cache", kv);
+        if (!model.empty()) {
+            JsonBuilder mj;
+            mj.begin_object();
+            mj.field_str("path", model);
+            mj.field_str("file", std::filesystem::path(model).filename().string());
+            std::error_code ec;
+            const auto sz = std::filesystem::is_regular_file(model, ec) ? std::filesystem::file_size(model, ec) : 0;
+            if (sz > 0 && !ec) mj.field_int("size_bytes", static_cast<int64_t>(sz)); else mj.field_null("size_bytes");
+            mj.end_object();
+            jb.field_raw("model", mj.str());
+        } else {
+            jb.field_null("model");
+        }
+    }
+    jb.field_bool("gpu_available", !hw.gpus.empty());
+    jb.field_bool("allow_no_gpu", allow_no_gpu);
+    jb.field_null("vram_used_mib");  // not sampled: nvidia-smi cannot give a peak for a finished process
+    jb.field_int("ram_total_mib", hw.ram_total_mib);
+    jb.field_str("timestamp_utc", current_iso_utc());
+    jb.field_str("commit", STRATA_OPTMUS_GIT_COMMIT);
+    jb.field_str_array("warnings", warnings);
+
+    std::string cases_json = "[";
+    for (size_t ci = 0; ci < cases.size(); ++ci) {
+        const auto& c = cases[ci];
+        JsonBuilder cj;
+        cj.begin_object();
+        cj.field_int("pp", c.pp);
+        cj.field_str("prompt_source", c.prompt_source);
+        if (suite == "engine") cj.field_int("prompt_tokens", static_cast<int64_t>(c.tokens.size()));
+        cj.field_str_array("argv", c.argv);
+        std::string runs = "[";
+        std::vector<double> pre, dec, ttft;
+        int64_t rss = 0;
+        for (size_t ri = 0; ri < c.runs.size(); ++ri) {
+            const auto& r = c.runs[ri];
+            runs += (ri ? "," : "") + run_json(r, nemo);
+            if (r.status == "ok") {
+                if (r.have_prefill) pre.push_back(r.prefill_tps);
+                if (r.have_decode) dec.push_back(r.decode_tps);
+                if (r.ttft_ms >= 0.0) ttft.push_back(r.ttft_ms);
+            }
+            rss = std::max(rss, r.max_rss_kib);
+        }
+        runs += "]";
+        cj.field_raw("runs", runs);
+        cj.field_raw("prefill_tps", stats_json(compute_stats(pre)));
+        cj.field_raw("decode_tps", stats_json(compute_stats(dec)));
+        cj.field_raw("ttft_ms", stats_json(compute_stats(ttft)));
+        cj.field_int("peak_rss_mib", rss / 1024);
+        cj.end_object();
+        cases_json += (ci ? "," : "") + cj.str();
+    }
+    cases_json += "]";
+    jb.field_raw("cases", cases_json);
+    jb.end_object();
+    const std::string json_str = jb.str() + "\n";
+
+    if (!dry_run && !save_path.empty()) {
+        std::string werr;
+        if (!write_file_atomic(save_path, json_str, werr)) std::fprintf(stderr, "warning: cannot save report: %s\n", werr.c_str());
+    }
+    if (as_json) {
+        std::printf("%s", json_str.c_str());
     } else {
-        std::string bin = paths.engine_bin.empty() ? "strata-optmus-engine" : paths.engine_bin;
-        cmd_argv = {bin, "--stats", "--max-new", std::to_string(tg)};
-        if (!model.empty()) { cmd_argv.push_back("--native"); cmd_argv.push_back(model); }
+        std::printf("benchmark [%s] status=%s kernel=%s gpu=%s\n", suite.c_str(), overall_status.c_str(), kernel.c_str(),
+                    hw.gpus.empty() ? "unavailable" : "detected");
+        std::printf("  %s\n", message.c_str());
+        for (const auto& c : cases) {
+            if (dry_run) {
+                std::printf("  plan:");
+                for (const auto& a : c.argv) std::printf(" %s", a.size() > 120 ? (a.substr(0, 117) + "...").c_str() : a.c_str());
+                std::printf("\n");
+                continue;
+            }
+            for (const auto& r : c.runs) {
+                std::printf("  pp=%d run=%d %s", r.pp, r.run, r.status.c_str());
+                if (r.status == "ok") std::printf(" prefill=%.2f tok/s decode=%.2f tok/s", r.prefill_tps, r.decode_tps);
+                if (!r.note.empty()) std::printf(" (%s)", r.note.c_str());
+                std::printf("\n");
+            }
+        }
     }
-    for (const auto& x : extra) cmd_argv.push_back(x);
-
-    if (dry_run) {
-        emit(true, "dry_run",
-             hw.gpus.empty() ? "plan generated; real GPU benchmark requires Tesla P100 hardware"
-                             : "plan generated; ready to execute on detected GPU",
-             cmd_argv, 0, "");
-        return 0;
-    }
-
-    if (hw.gpus.empty()) {
-        emit(false, "hardware_unavailable",
-             "no active NVIDIA GPU detected; refusing to fabricate benchmark numbers (validate on Tesla P100)",
-             cmd_argv, rc_of(ExitCode::HardwareUnavailable), "");
-        return rc_of(ExitCode::HardwareUnavailable);
-    }
-
-    if ((suite == "nemochonk" && paths.nemochonk_bin.empty()) ||
-        (suite == "engine" && paths.engine_bin.empty())) {
-        emit(false, "missing_dependency", "required engine binary is not installed", cmd_argv, rc_of(ExitCode::MissingDependency), "");
-        return rc_of(ExitCode::MissingDependency);
-    }
-
-    std::string out, rerr;
-    int rc = -1;
-    bool ran = run_command_capture(cmd_argv, out, rc, rerr, 300000);
-    if (!ran) {
-        emit(false, "error", rerr, cmd_argv, rc, out);
-        return rc_of(ExitCode::RuntimeError);
-    }
-    emit(rc == 0, rc == 0 ? "completed" : "failed",
-         rc == 0 ? "benchmark finished" : "benchmark exited non-zero", cmd_argv, rc, out);
-    return rc == 0 ? 0 : rc_of(ExitCode::RuntimeError);
+    return rc;
 }
 
 int cmd_logs(int argc, char** argv, const XdgPaths& xdg) {
@@ -1518,7 +1880,7 @@ int cmd_completion(int argc, char** argv) {
             "    stop) COMPREPLY=( $(compgen -W \"--timeout --force --dry-run --json --help\" -- \"$cur\") ) ;;\n"
             "    status) COMPREPLY=( $(compgen -W \"--json --help\" -- \"$cur\") ) ;;\n"
             "    doctor) COMPREPLY=( $(compgen -W \"--strict --json --help\" -- \"$cur\") ) ;;\n"
-            "    benchmark) COMPREPLY=( $(compgen -W \"--suite --model --kernel --pp --tg --repeats --save --dry-run --json --help\" -- \"$cur\") ) ;;\n"
+            "    benchmark) COMPREPLY=( $(compgen -W \"--suite --model --kernel --tokens --tokens-file --pp --tg --repeats --context --kv --timeout --engine-bin --cpu-bench-bin --allow-no-gpu --save --dry-run --json --help\" -- \"$cur\") ) ;;\n"
             "    config) COMPREPLY=( $(compgen -W \"show get set unset validate init keys path --json --dry-run --force --help\" -- \"$cur\") ) ;;\n"
             "    logs) COMPREPLY=( $(compgen -W \"--lines --follow --path --clear --dry-run --help\" -- \"$cur\") ) ;;\n"
             "    version) COMPREPLY=( $(compgen -W \"--json --help\" -- \"$cur\") ) ;;\n"

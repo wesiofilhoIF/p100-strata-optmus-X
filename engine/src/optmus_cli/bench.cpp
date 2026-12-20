@@ -1,0 +1,346 @@
+#include "bench.hpp"
+#include "xdg_paths.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <cstring>
+#include <set>
+
+namespace strata::optmus {
+
+namespace {
+
+bool parse_u64(const std::string& s, uint64_t& out) {
+    if (s.empty() || s.size() > 19) return false;
+    uint64_t v = 0;
+    for (char c : s) {
+        if (c < '0' || c > '9') return false;
+        v = v * 10 + static_cast<uint64_t>(c - '0');
+    }
+    out = v;
+    return true;
+}
+
+// Finds `needle` at the start of a line (after optional spaces) and returns the rest of that line.
+bool find_line(const std::string& text, const std::string& prefix, std::string& rest, size_t from = 0) {
+    size_t pos = from;
+    while (pos < text.size()) {
+        size_t eol = text.find('\n', pos);
+        if (eol == std::string::npos) eol = text.size();
+        size_t b = pos;
+        while (b < eol && (text[b] == ' ' || text[b] == '\t')) ++b;
+        if (text.compare(b, prefix.size(), prefix) == 0) {
+            rest = text.substr(b + prefix.size(), eol - (b + prefix.size()));
+            return true;
+        }
+        pos = eol + 1;
+    }
+    return false;
+}
+
+// "  123 tokens in 45.6 ms  ->  78.9 tok/s  (time to first token 12.3 ms)"
+bool parse_tokens_ms_tps(const std::string& rest, int64_t& n, double& ms, double& tps, double* ttft) {
+    char* e = nullptr;
+    const char* p = rest.c_str();
+    while (*p == ' ') ++p;
+    long long nn = std::strtoll(p, &e, 10);
+    if (e == p) return false;
+    const char* q = std::strstr(e, " in ");
+    if (!q) return false;
+    q += 4;
+    double m = std::strtod(q, &e);
+    if (e == q) return false;
+    const char* r = std::strstr(e, "->");
+    if (!r) return false;
+    r += 2;
+    double t = std::strtod(r, &e);
+    if (e == r) return false;
+    n = nn;
+    ms = m;
+    tps = t;
+    if (ttft) {
+        const char* f = std::strstr(e, "time to first token");
+        if (f) {
+            f += std::strlen("time to first token");
+            char* fe = nullptr;
+            double v = std::strtod(f, &fe);
+            if (fe != f) *ttft = v;
+        }
+    }
+    return std::isfinite(ms) && std::isfinite(tps);
+}
+
+}  // namespace
+
+bool parse_token_list(const std::string& text, std::vector<int64_t>& out, std::string& err) {
+    out.clear();
+    if (text.find('\0') != std::string::npos) {
+        err = "token input contains a NUL byte";
+        return false;
+    }
+    auto ws = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; };
+    // Trim, then split on commas: every comma-separated field must be non-empty. Inside a field, whitespace
+    // (newlines in a token file) separates ids too.
+    size_t b = 0, e = text.size();
+    while (b < e && ws(text[b])) ++b;
+    while (e > b && ws(text[e - 1])) --e;
+    if (b == e) {
+        err = "token list is empty";
+        return false;
+    }
+    auto add = [&](const std::string& tok) -> bool {
+        uint64_t v = 0;
+        if (!parse_u64(tok, v) || v > static_cast<uint64_t>(kMaxTokenId)) {
+            err = "invalid token id '" + tok.substr(0, 24) + "' (expected integers in 0.." + std::to_string(kMaxTokenId) + ")";
+            return false;
+        }
+        if (out.size() >= kMaxTokenCount) {
+            err = "too many token ids (max " + std::to_string(kMaxTokenCount) + ")";
+            return false;
+        }
+        out.push_back(static_cast<int64_t>(v));
+        return true;
+    };
+    size_t pos = b;
+    while (pos <= e) {
+        size_t comma = text.find(',', pos);
+        if (comma == std::string::npos || comma > e) comma = e;
+        size_t fb = pos, fe = comma;
+        while (fb < fe && ws(text[fb])) ++fb;
+        while (fe > fb && ws(text[fe - 1])) --fe;
+        if (fb == fe) {
+            err = "empty field in token list";
+            return false;
+        }
+        size_t i = fb;
+        while (i < fe) {
+            while (i < fe && ws(text[i])) ++i;
+            size_t j = i;
+            while (j < fe && !ws(text[j])) ++j;
+            if (j > i && !add(text.substr(i, j - i))) return false;
+            i = j;
+        }
+        if (comma >= e) break;
+        pos = comma + 1;
+    }
+    return true;
+}
+
+bool load_token_file(const std::string& path, std::vector<int64_t>& out, std::string& err) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec)) {
+        err = "token file '" + path + "' is not a readable regular file";
+        return false;
+    }
+    const auto sz = std::filesystem::file_size(path, ec);
+    if (ec || sz > kMaxTokenFileBytes) {
+        err = "token file '" + path + "' is too large (max " + std::to_string(kMaxTokenFileBytes) + " bytes)";
+        return false;
+    }
+    std::string text;
+    if (!read_text_file(path, text, err)) return false;
+    if (!parse_token_list(text, out, err)) {
+        err = "token file '" + path + "': " + err;
+        return false;
+    }
+    return true;
+}
+
+std::string join_tokens(const std::vector<int64_t>& tokens) {
+    std::string s;
+    s.reserve(tokens.size() * 6);
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        if (i) s.push_back(',');
+        s += std::to_string(tokens[i]);
+    }
+    return s;
+}
+
+bool parse_pp_list(const std::string& text, std::vector<int>& out, std::string& err) {
+    out.clear();
+    std::vector<int64_t> v;
+    if (!parse_token_list(text, v, err)) {
+        err = "--pp: " + err;
+        return false;
+    }
+    std::set<int64_t> seen;
+    for (int64_t x : v) {
+        if (x < 1 || x > 1048576) {
+            err = "--pp: prefill length " + std::to_string(x) + " out of range (1..1048576)";
+            return false;
+        }
+        if (!seen.insert(x).second) {
+            err = "--pp: duplicate prefill length " + std::to_string(x);
+            return false;
+        }
+        out.push_back(static_cast<int>(x));
+    }
+    if (out.size() > 64) {
+        err = "--pp: at most 64 prefill lengths";
+        return false;
+    }
+    return true;
+}
+
+std::vector<int64_t> synth_prompt(int n) {
+    std::vector<int64_t> v;
+    if (n <= 0) return v;
+    v.reserve(static_cast<size_t>(n));
+    uint64_t x = 0x9E3779B97F4A7C15ull;  // fixed seed: every run and every host builds the same prompt
+    for (int i = 0; i < n; ++i) {
+        x = x * 6364136223846793005ull + 1442695040888963407ull;
+        v.push_back(1000 + static_cast<int64_t>((x >> 33) % 50000u));
+    }
+    return v;
+}
+
+bool engine_args_have_flag(const std::vector<std::string>& args, const std::string& flag) {
+    return std::find(args.begin(), args.end(), flag) != args.end();
+}
+
+bool engine_args_have_token_input(const std::vector<std::string>& args) {
+    return engine_args_have_flag(args, "--tokens") || engine_args_have_flag(args, "--tokens-file") ||
+           engine_args_have_flag(args, "--serve");
+}
+
+Stats compute_stats(const std::vector<double>& v) {
+    Stats s;
+    s.n = static_cast<int>(v.size());
+    if (v.empty()) return s;
+    s.min = *std::min_element(v.begin(), v.end());
+    s.max = *std::max_element(v.begin(), v.end());
+    double sum = 0.0;
+    for (double x : v) sum += x;
+    s.mean = sum / static_cast<double>(v.size());
+    if (v.size() > 1) {
+        double acc = 0.0;
+        for (double x : v) acc += (x - s.mean) * (x - s.mean);
+        s.stddev = std::sqrt(acc / static_cast<double>(v.size() - 1));
+    }
+    return s;
+}
+
+bool parse_engine_metrics(const std::string& text, EngineMetrics& out) {
+    out = EngineMetrics{};
+    std::string rest;
+    // Flash-Next / generic path
+    if (find_line(text, "prefill", rest)) {
+        double ttft = -1.0;
+        if (parse_tokens_ms_tps(rest, out.prefill_tokens, out.prefill_ms, out.prefill_tps, &ttft)) {
+            out.have_prefill = true;
+            out.ttft_ms = ttft;
+        }
+    }
+    if (find_line(text, "decode", rest)) {
+        if (parse_tokens_ms_tps(rest, out.decode_tokens, out.decode_ms, out.decode_tps, nullptr)) out.have_decode = true;
+    }
+    if (find_line(text, "output", rest)) {
+        const size_t colon = rest.find(':');
+        if (colon != std::string::npos) {
+            std::string err;
+            std::vector<int64_t> toks;
+            if (parse_token_list(rest.substr(colon + 1), toks, err)) {
+                out.output_tokens = toks;
+                out.have_output = true;
+            }
+        }
+    }
+    // Qwen3.6 / Qwen4 path: "strata-q36: prompt N tokens in X ms (Y tok/s), M generated in Z ms (W tok/s)"
+    if (!out.have_prefill || !out.have_decode) {
+        const std::string tag = "strata-q36: prompt ";
+        size_t p = text.find(tag);
+        if (p != std::string::npos) {
+            size_t eol = text.find('\n', p);
+            const std::string line = text.substr(p + tag.size(), eol == std::string::npos ? std::string::npos : eol - p - tag.size());
+            long long pn = 0, gn = 0;
+            double pms = 0, pt = 0, gms = 0, gt = 0;
+            // 'strata-q36: prompt %zu tokens in %.1f ms (%.1f tok/s), %zu generated in %.1f ms (%.1f tok/s)'
+            if (std::sscanf(line.c_str(), "%lld tokens in %lf ms (%lf tok/s), %lld generated in %lf ms (%lf tok/s)",
+                            &pn, &pms, &pt, &gn, &gms, &gt) == 6) {
+                if (!out.have_prefill) {
+                    out.prefill_tokens = pn; out.prefill_ms = pms; out.prefill_tps = pt; out.have_prefill = true;
+                }
+                if (!out.have_decode) {
+                    out.decode_tokens = gn; out.decode_ms = gms; out.decode_tps = gt; out.have_decode = true;
+                }
+            }
+        }
+    }
+    return out.have_prefill || out.have_decode;
+}
+
+std::vector<NemoRow> parse_nemochonk_table(const std::string& text) {
+    std::vector<NemoRow> rows;
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t eol = text.find('\n', pos);
+        if (eol == std::string::npos) eol = text.size();
+        std::string line = text.substr(pos, eol - pos);
+        pos = eol + 1;
+        if (line.empty() || line[0] != '|') continue;
+        std::vector<std::string> cells;
+        size_t b = 1;
+        while (b < line.size()) {
+            size_t e = line.find('|', b);
+            if (e == std::string::npos) break;
+            std::string c = line.substr(b, e - b);
+            const size_t l = c.find_first_not_of(" \t");
+            const size_t r = c.find_last_not_of(" \t");
+            cells.push_back(l == std::string::npos ? "" : c.substr(l, r - l + 1));
+            b = e + 1;
+        }
+        if (cells.size() < 7) continue;
+        char* e1 = nullptr;
+        long g = std::strtol(cells[1].c_str(), &e1, 10);
+        if (cells[1].empty() || *e1 != '\0') continue;  // header / separator rows
+        char *e2 = nullptr, *e3 = nullptr, *e4 = nullptr, *e5 = nullptr, *e6 = nullptr;
+        long pn = std::strtol(cells[2].c_str(), &e2, 10);
+        long gn = std::strtol(cells[3].c_str(), &e3, 10);
+        double pp = std::strtod(cells[4].c_str(), &e4);
+        double tg = std::strtod(cells[5].c_str(), &e5);
+        double hit = std::strtod(cells[6].c_str(), &e6);
+        if (cells[2].empty() || *e2 != '\0' || cells[3].empty() || *e3 != '\0' || cells[4].empty() || *e4 != '\0' ||
+            cells[5].empty() || *e5 != '\0' || cells[6].empty() || (*e6 != '\0' && *e6 != '%'))
+            continue;
+        if (!std::isfinite(pp) || !std::isfinite(tg)) continue;
+        NemoRow r;
+        r.mode = cells[0];
+        r.gpus = static_cast<int>(g);
+        r.prompt_tokens = static_cast<int>(pn);
+        r.gen_tokens = static_cast<int>(gn);
+        r.pp_tps = pp;
+        r.tg_tps = tg;
+        r.hit_pct = hit;
+        rows.push_back(r);
+    }
+    return rows;
+}
+
+const std::vector<std::string>& p100_env_keys() {
+    static const std::vector<std::string> keys = {
+        "STRATA_IQ_SM60_IMPL",      "STRATA_IQ_SM60_SMEM_GRID", "STRATA_IQ_SM60_SMEM_SIGNS", "STRATA_P100_PREFILL_FAST",
+        "STRATA_PF_H2_SM60",        "STRATA_HGEMM_SM60",        "STRATA_ATTN_SM60_HFMA2",    "STRATA_SCORES_DX_HFMA2",
+        "STRATA_Q8_SM60_HFMA2",     "STRATA_GR_Q8_SM60",        "STRATA_MTP_HC_Q8",          "STRATA_MTP_PENALTY",
+        "STRATA_MTP_PENALTY_TEMP",  "STRATA_DF2_HFMA2",         "STRATA_DF2_HEAD_Q4",        "STRATA_NVFP4_SM60",
+        "STRATA_NVFP4_AVX2_PACKED", "STRATA_KQ256",
+    };
+    return keys;
+}
+
+bool build_bench_env(const std::string& kernel, const EnvMap& caller_env, BenchEnv& out, std::string& err) {
+    out = BenchEnv{};
+    if (kernel != "default" && kernel != "xmad" && kernel != "hfma2") {
+        err = "unknown kernel '" + kernel + "' (expected default, xmad or hfma2)";
+        return false;
+    }
+    for (const auto& k : p100_env_keys()) {
+        if (caller_env.find(k) != caller_env.end()) out.unset.push_back(k);
+    }
+    if (kernel != "default") out.set["STRATA_IQ_SM60_IMPL"] = kernel;
+    return true;
+}
+
+}  // namespace strata::optmus

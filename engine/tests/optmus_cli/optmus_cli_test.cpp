@@ -1,3 +1,4 @@
+#include "bench.hpp"
 #include "config.hpp"
 #include "engine_resolver.hpp"
 #include "hardware.hpp"
@@ -257,6 +258,73 @@ void test_resolver_and_env_precedence() {
 
 }  // namespace
 
+void test_bench_helpers() {
+    std::vector<int64_t> t;
+    std::string err;
+    check(parse_token_list("1,2,3,4", t, err) && t.size() == 4 && t[3] == 4, "token list parses");
+    check(parse_token_list(" 1, 2 ,3\n4\n", t, err) && t.size() == 4, "whitespace/newlines separate ids");
+    check(parse_token_list("2147483647", t, err), "max int32 id accepted");
+    check(!parse_token_list("", t, err), "empty token list rejected");
+    check(!parse_token_list("   ", t, err), "blank token list rejected");
+    check(!parse_token_list("1,,2", t, err), "empty field rejected");
+    check(!parse_token_list(",1", t, err), "leading comma rejected");
+    check(!parse_token_list("1,2,", t, err), "trailing comma rejected");
+    check(!parse_token_list("1,x", t, err), "non-digit rejected");
+    check(!parse_token_list("-3", t, err), "negative id rejected");
+    check(!parse_token_list("2147483648", t, err), "id above int32 rejected");
+    check(!parse_token_list("1.5", t, err), "fractional id rejected");
+    check(!parse_token_list(std::string("1,2\0003", 5), t, err), "NUL byte rejected");
+    check(join_tokens({1, 22, 333}) == "1,22,333", "join_tokens");
+
+    std::vector<int> pp;
+    check(parse_pp_list("512,2048", pp, err) && pp.size() == 2 && pp[1] == 2048, "pp list parses");
+    check(!parse_pp_list("0", pp, err), "pp 0 rejected");
+    check(!parse_pp_list("8,8", pp, err), "duplicate pp rejected");
+    check(!parse_pp_list("2000000", pp, err), "huge pp rejected");
+
+    auto s1 = synth_prompt(100);
+    check(s1.size() == 100 && s1 == synth_prompt(100), "synthetic prompt is deterministic");
+    bool in_range = true;
+    for (auto v : s1) in_range = in_range && v >= 1000 && v < 51000;
+    check(in_range, "synthetic ids stay in a safe range");
+
+    check(engine_args_have_token_input({"--tokens", "1"}) && engine_args_have_token_input({"--serve"}) &&
+              !engine_args_have_token_input({"--max-new", "4"}),
+          "engine token-input detection");
+
+    Stats st = compute_stats({2.0, 4.0, 6.0});
+    check(st.n == 3 && st.mean == 4.0 && st.min == 2.0 && st.max == 6.0 && st.stddev == 2.0, "stats (sample stddev)");
+    check(compute_stats({5.0}).stddev == 0.0 && compute_stats({}).n == 0, "stats edge cases");
+
+    EngineMetrics m;
+    const std::string out =
+        "prompt  : 1 2 3 4\noutput  : 9 8 7\n"
+        "decode                   3 tokens in 75.0 ms  ->  40.00 tok/s\n"
+        "prefill                  3 tokens in 15.0 ms  ->  200.00 tok/s  (time to first token 12.5 ms)\n";
+    check(parse_engine_metrics(out, m) && m.have_decode && m.have_prefill, "engine metrics parsed");
+    check(m.decode_tps == 40.0 && m.prefill_tps == 200.0 && m.ttft_ms == 12.5 && m.prefill_tokens == 3, "engine metric values");
+    check(m.have_output && m.output_tokens.size() == 3 && m.output_tokens[0] == 9, "output tokens parsed");
+    check(!parse_engine_metrics("garbage\n", m) && !m.have_decode && !m.have_prefill, "no metrics invented from garbage");
+    EngineMetrics q;
+    check(parse_engine_metrics("strata-q36: prompt 10 tokens in 50.0 ms (200.0 tok/s), 4 generated in 100.0 ms (40.0 tok/s)\n", q) &&
+              q.prefill_tps == 200.0 && q.decode_tps == 40.0 && q.decode_tokens == 4,
+          "qwen3.6 summary line parsed");
+
+    auto rows = parse_nemochonk_table(
+        "| Mode | GPUs | Prompt (tok) | Gen (tok) | pp (tok/s) | tg (tok/s) | VRAM Hit% | Promotes |\n"
+        "|---|---:|---:|---:|---:|---:|---:|---:|\n"
+        "| Base | 1 | 512 | 128 | 900.50 | 31.25 | 87.5% | 4 |\n");
+    check(rows.size() == 1 && rows[0].prompt_tokens == 512 && rows[0].tg_tps == 31.25 && rows[0].mode == "Base",
+          "nemochonk table parsed (header/separator skipped)");
+
+    BenchEnv be;
+    EnvMap dirty = {{"STRATA_GR_Q8_SM60", "12"}, {"STRATA_IQ_SM60_IMPL", "hfma2"}, {"STRATA_FOO", "x"}};
+    check(build_bench_env("xmad", dirty, be, err) && be.set.at("STRATA_IQ_SM60_IMPL") == "xmad", "bench env sets kernel");
+    check(be.unset.size() == 2, "bench env unsets inherited P100 switches only");
+    check(build_bench_env("default", dirty, be, err) && be.set.empty() && be.unset.size() == 2, "default kernel = clean baseline");
+    check(!build_bench_env("bogus", dirty, be, err), "unknown kernel rejected");
+}
+
 int main() {
     test_json_roundtrip();
     test_xdg_paths();
@@ -264,6 +332,7 @@ int main() {
     test_hardware_parsers();
     test_proc_stat_parser();
     test_resolver_and_env_precedence();
+    test_bench_helpers();
 
     std::printf("strata_optmus_cli_test: %d checks, %d failed\n", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;

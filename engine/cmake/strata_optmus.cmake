@@ -55,6 +55,7 @@ if(STRATA_BUILD_OPTMUS_CLI)
   add_library(strata_optmus_cli_lib STATIC
     ${_optmus_src_dir}/json_util.cpp
     ${_optmus_src_dir}/xdg_paths.cpp
+    ${_optmus_src_dir}/bench.cpp
     ${_optmus_src_dir}/config.cpp
     ${_optmus_src_dir}/hardware.cpp
     ${_optmus_src_dir}/engine_resolver.cpp
@@ -172,6 +173,11 @@ if(STRATA_BUILD_OPTMUS_CLI)
           COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/optmus_cli/test_optmus_cli_e2e.py"
                   "$<TARGET_FILE:strata-optmus>"
                   "${_optmus_repo_root}")
+      endif()
+      if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/optmus_cli/test_optmus_benchmark.py")
+        add_test(NAME strata_optmus_benchmark_test
+          COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/optmus_cli/test_optmus_benchmark.py"
+                  "$<TARGET_FILE:strata-optmus>")
       endif()
       if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/optmus_cli/test_pkgbuild.py")
         add_test(NAME strata_optmus_pkgbuild_test

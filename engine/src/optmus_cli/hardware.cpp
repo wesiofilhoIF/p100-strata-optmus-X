@@ -17,6 +17,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -213,25 +214,21 @@ std::string find_in_path(const std::string& name, const std::string& path_env) {
     return {};
 }
 
-bool run_command_capture(const std::vector<std::string>& argv,
-                         std::string& stdout_out,
-                         int& exit_code_out,
-                         std::string& err,
-                         int timeout_ms) {
-    stdout_out.clear();
-    exit_code_out = -1;
-    if (argv.empty()) {
-        err = "empty command";
+bool run_command_ex(const CommandSpec& spec, CommandResult& res) {
+    res = CommandResult{};
+    if (spec.argv.empty()) {
+        res.error = "empty command";
         return false;
     }
     int pipefd[2] = {-1, -1};
     if (::pipe(pipefd) != 0) {
-        err = std::string("pipe failed: ") + std::strerror(errno);
+        res.error = std::string("pipe failed: ") + std::strerror(errno);
         return false;
     }
+    const auto t_start = std::chrono::steady_clock::now();
     pid_t pid = ::fork();
     if (pid < 0) {
-        err = std::string("fork failed: ") + std::strerror(errno);
+        res.error = std::string("fork failed: ") + std::strerror(errno);
         ::close(pipefd[0]);
         ::close(pipefd[1]);
         return false;
@@ -246,9 +243,11 @@ bool run_command_capture(const std::vector<std::string>& argv,
         ::dup2(pipefd[1], STDOUT_FILENO);
         ::dup2(pipefd[1], STDERR_FILENO);
         ::close(pipefd[1]);
+        for (const auto& k : spec.unset_env) ::unsetenv(k.c_str());
+        for (const auto& kv : spec.env) ::setenv(kv.first.c_str(), kv.second.c_str(), 1);
         std::vector<char*> cargv;
-        cargv.reserve(argv.size() + 1);
-        for (const auto& a : argv) cargv.push_back(const_cast<char*>(a.c_str()));
+        cargv.reserve(spec.argv.size() + 1);
+        for (const auto& a : spec.argv) cargv.push_back(const_cast<char*>(a.c_str()));
         cargv.push_back(nullptr);
         ::execvp(cargv[0], cargv.data());
         _exit(127);
@@ -258,15 +257,15 @@ bool run_command_capture(const std::vector<std::string>& argv,
     int flags = ::fcntl(pipefd[0], F_GETFL, 0);
     if (flags >= 0) ::fcntl(pipefd[0], F_SETFL, flags | O_NONBLOCK);
 
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    const auto deadline = t_start + std::chrono::milliseconds(spec.timeout_ms);
+    const size_t max_out = spec.max_output_bytes > 0 ? spec.max_output_bytes : (size_t{1} << 20);
     bool eof = false;
-    bool timed_out = false;
     char buf[4096];
 
     while (!eof) {
         auto now = std::chrono::steady_clock::now();
         if (now >= deadline) {
-            timed_out = true;
+            res.timed_out = true;
             break;
         }
         int remain_ms = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
@@ -282,8 +281,12 @@ bool run_command_capture(const std::vector<std::string>& argv,
             while (true) {
                 ssize_t n = ::read(pipefd[0], buf, sizeof(buf));
                 if (n > 0) {
-                    stdout_out.append(buf, static_cast<size_t>(n));
-                    if (stdout_out.size() > 1024 * 1024) break;
+                    // Keep draining past the cap so the child never blocks on a full pipe.
+                    if (res.output.size() < max_out) {
+                        res.output.append(buf, static_cast<size_t>(n));
+                    } else {
+                        res.truncated = true;
+                    }
                 } else if (n == 0) {
                     eof = true;
                     break;
@@ -300,31 +303,50 @@ bool run_command_capture(const std::vector<std::string>& argv,
     }
     ::close(pipefd[0]);
 
-    if (timed_out) {
-        ::kill(pid, SIGKILL);
-        int st = 0;
-        ::waitpid(pid, &st, 0);
-        err = "command timed out";
-        return false;
-    }
+    if (res.timed_out) ::kill(pid, SIGKILL);
 
     int status = 0;
-    while (::waitpid(pid, &status, 0) < 0) {
+    struct rusage ru {};
+    pid_t wr;
+    while ((wr = ::wait4(pid, &status, 0, &ru)) < 0) {
         if (errno != EINTR) {
-            err = std::string("waitpid failed: ") + std::strerror(errno);
+            res.error = std::string("wait4 failed: ") + std::strerror(errno);
             return false;
         }
     }
+    (void)wr;
+    res.wall_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_start).count();
+    res.max_rss_kib = static_cast<int64_t>(ru.ru_maxrss);  // KiB on Linux
+    if (res.timed_out) {
+        res.error = "command timed out";
+        return false;
+    }
     if (WIFEXITED(status)) {
-        exit_code_out = WEXITSTATUS(status);
+        res.exit_code = WEXITSTATUS(status);
         return true;
     }
     if (WIFSIGNALED(status)) {
-        exit_code_out = 128 + WTERMSIG(status);
+        res.exit_code = 128 + WTERMSIG(status);
         return true;
     }
-    err = "command terminated abnormally";
+    res.error = "command terminated abnormally";
     return false;
+}
+
+bool run_command_capture(const std::vector<std::string>& argv,
+                         std::string& stdout_out,
+                         int& exit_code_out,
+                         std::string& err,
+                         int timeout_ms) {
+    CommandSpec spec;
+    spec.argv = argv;
+    spec.timeout_ms = timeout_ms;
+    CommandResult res;
+    const bool ok = run_command_ex(spec, res);
+    stdout_out = res.output;
+    exit_code_out = res.exit_code;
+    err = res.error;
+    return ok;
 }
 
 bool is_tcp_port_listening(const std::string& host, int port, int timeout_ms) {

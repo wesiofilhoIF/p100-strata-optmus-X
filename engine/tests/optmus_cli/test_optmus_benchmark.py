@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""Offline regression tests for `strata-optmus benchmark` (stub engine, no GPU, no model).
+
+The stub engine records the environment and arguments it really received, so these tests prove that
+--kernel changes the child's environment and that --tokens/--pp/--tg/--repeats control the run.
+They exercise the CLI plumbing only; none of the numbers they print is a hardware measurement.
+"""
+from __future__ import annotations
+
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+
+def check(cond: bool, msg: str) -> None:
+    if not cond:
+        raise AssertionError(f"FAIL: {msg}")
+
+
+def run(cli: str, args: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run([cli, *args], env=env, text=True, capture_output=True, timeout=60)
+
+
+STUB = r'''#!/usr/bin/env python3
+import json, os, sys
+a = sys.argv[1:]
+def val(f):
+    return a[a.index(f) + 1] if f in a else None
+dump = os.environ.get("STUB_DUMP")
+if dump:
+    with open(dump, "a") as fh:
+        fh.write(json.dumps({"argv": a, "strata_env": {k: v for k, v in os.environ.items() if k.startswith("STRATA_")}}) + "\n")
+mode = os.environ.get("STUB_MODE", "ok")
+if mode == "crash":
+    sys.stderr.write("boom\n"); sys.exit(7)
+if mode == "nometrics":
+    print("hello"); sys.exit(0)
+if mode == "hang":
+    import time; time.sleep(30)
+toks = val("--tokens")
+if toks is None and val("--tokens-file"):
+    toks = open(val("--tokens-file")).read()
+n = len(toks.replace(",", " ").split())
+mx = int(val("--max-new"))
+print("prompt  : " + " ".join(toks.replace(",", " ").split()))
+print("output  : " + " ".join(str(i) for i in range(mx)))
+print("%-24s %d tokens in %.1f ms  ->  %.2f tok/s" % ("decode", mx, 100.0, 40.0 + n * 0.0))
+if n > 1:
+    print("%-24s %d tokens in %.1f ms  ->  %.2f tok/s  (time to first token %.1f ms)" % ("prefill", n - 1, 50.0, 200.0, 12.5))
+'''
+
+
+def main() -> int:
+    cli = sys.argv[1]
+    with tempfile.TemporaryDirectory(prefix="optmus-bench-") as td:
+        tmp = Path(td)
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": str(tmp / "home"),
+            "XDG_CONFIG_HOME": str(tmp / "cfg"),
+            "XDG_STATE_HOME": str(tmp / "state"),
+            "XDG_CACHE_HOME": str(tmp / "cache"),
+        }
+        stub = tmp / "stub-engine"
+        stub.write_text(STUB, encoding="utf-8")
+        stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+        model = tmp / "m.gguf"
+        model.write_bytes(b"GGUF0000")
+        dump = tmp / "dump.jsonl"
+        base = ["benchmark", "--engine-bin", str(stub), "--model", str(model), "--allow-no-gpu", "--json"]
+        senv = {**env, "STUB_DUMP": str(dump)}
+
+        def calls() -> list[dict]:
+            return [json.loads(l) for l in dump.read_text().splitlines()] if dump.exists() else []
+
+        # 1. --kernel xmad really reaches the child, and inherited experimental flags are stripped.
+        dirty = {**senv, "STRATA_GR_Q8_SM60": "12", "STRATA_PF_H2_SM60": "1", "STRATA_IQ_SM60_IMPL": "hfma2",
+                 "STRATA_UNRELATED": "keep"}
+        r = run(cli, [*base, "--tokens", "1,2,3,4", "--kernel", "xmad", "--tg", "5"], dirty)
+        check(r.returncode == 0, f"xmad run rc 0 (rc={r.returncode} err={r.stderr} out={r.stdout[:300]})")
+        rep = json.loads(r.stdout)
+        c = calls()
+        check(len(c) == 1, "engine launched once")
+        check(c[0]["strata_env"].get("STRATA_IQ_SM60_IMPL") == "xmad", "child sees STRATA_IQ_SM60_IMPL=xmad")
+        check("STRATA_GR_Q8_SM60" not in c[0]["strata_env"] and "STRATA_PF_H2_SM60" not in c[0]["strata_env"],
+              "inherited experimental flags are removed")
+        check(c[0]["strata_env"].get("STRATA_UNRELATED") == "keep", "unrelated STRATA_* variables are preserved")
+        check(rep["kernel_effective"] == "xmad" and rep["env_set"] == {"STRATA_IQ_SM60_IMPL": "xmad"}, "report shows effective kernel/env")
+        a = c[0]["argv"]
+        check(a[a.index("--tokens") + 1] == "1,2,3,4" and a[a.index("--max-new") + 1] == "5", "tokens and --tg forwarded")
+        case = rep["cases"][0]
+        check(case["prompt_tokens"] == 4 and case["runs"][0]["decode_tps"] == 40.0 and case["runs"][0]["prefill_tps"] == 200.0,
+              "metrics parsed from engine output")
+        check(rep["vram_used_mib"] is None and rep["gpu_available"] is False, "no fabricated VRAM / GPU info")
+
+        # 2. hfma2 and default (stock) kernels.
+        dump.unlink()
+        run(cli, [*base, "--tokens", "1,2,3", "--kernel", "hfma2"], dirty)
+        check(calls()[0]["strata_env"].get("STRATA_IQ_SM60_IMPL") == "hfma2", "child sees hfma2")
+        dump.unlink()
+        run(cli, [*base, "--tokens", "1,2,3"], dirty)
+        e = calls()[0]["strata_env"]
+        check("STRATA_IQ_SM60_IMPL" not in e and "STRATA_GR_Q8_SM60" not in e, "default baseline strips every P100 switch")
+
+        # 3. --pp synthesises prompts of the right length; --repeats runs the engine that many times.
+        dump.unlink()
+        r = run(cli, [*base, "--pp", "8,32", "--repeats", "3", "--tg", "2"], senv)
+        check(r.returncode == 0, f"pp run rc 0 ({r.stderr})")
+        rep = json.loads(r.stdout)
+        check([x["pp"] for x in rep["cases"]] == [8, 32], "one case per --pp")
+        check(all(len(x["runs"]) == 3 and x["decode_tps"]["n"] == 3 for x in rep["cases"]), "--repeats controls runs")
+        check(len(calls()) == 6, "engine launched pp*repeats times")
+        lens = sorted({len(cl["argv"][cl["argv"].index("--tokens") + 1].split(",")) for cl in calls()})
+        check(lens == [8, 32], "synthetic prompts have the requested lengths")
+        check(rep["cases"][0]["decode_tps"]["stddev"] == 0.0, "stats computed over repeats")
+
+        # 4. Long synthetic prompt is passed by file.
+        dump.unlink()
+        r = run(cli, [*base, "--pp", "3000", "--context", "4096", "--tg", "1"], senv)
+        check(r.returncode == 0, f"long prompt rc 0 ({r.stderr})")
+        a = calls()[0]["argv"]
+        check("--tokens-file" in a and "--tokens" not in a, "long prompt uses --tokens-file")
+
+        # 5. Token file input.
+        tf = tmp / "t.txt"
+        tf.write_text("5,6,7\n8\n", encoding="utf-8")
+        dump.unlink()
+        r = run(cli, [*base, "--tokens-file", str(tf), "--tg", "2"], senv)
+        check(r.returncode == 0 and json.loads(r.stdout)["cases"][0]["prompt_tokens"] == 4, "tokens-file parsed")
+
+        # 6. Invalid input never starts the engine.
+        dump.unlink() if dump.exists() else None
+        bad_cases = [
+            ["--tokens", "1,,2"], ["--tokens", "a,b"], ["--tokens", "-1"], ["--tokens", ""],
+            ["--tokens", "99999999999"], ["--tokens", "1,2", "--pp", "8"], ["--tokens", "1", "--tokens-file", str(tf)],
+            ["--tokens-file", str(tmp / "missing")], ["--pp", "0"], ["--pp", "8,8"], ["--pp", "x"],
+            ["--repeats", "0"], ["--tg", "0"], ["--kernel", "bogus"], ["--context", "10", "--pp", "64"],
+            ["--tokens", "1,2", "--", "--max-new", "9"], ["--suite", "nemochonk", "--tokens", "1,2"],
+        ]
+        for extra in bad_cases:
+            rb = run(cli, [*base, *extra], senv)
+            check(rb.returncode == 2, f"invalid {extra} rejected with rc 2 (rc={rb.returncode} out={rb.stdout[:120]})")
+        check(not dump.exists(), "engine never started for invalid input")
+
+        # 7. Failures are reported, never hidden.
+        for mode, status in (("crash", "failed"), ("nometrics", "no_metrics")):
+            rb = run(cli, [*base, "--tokens", "1,2,3"], {**senv, "STUB_MODE": mode})
+            check(rb.returncode == 1, f"{mode}: rc 1")
+            check(json.loads(rb.stdout)["cases"][0]["runs"][0]["status"] == status, f"{mode}: status {status}")
+        rb = run(cli, [*base, "--tokens", "1,2,3", "--timeout", "1"], {**senv, "STUB_MODE": "hang"})
+        check(rb.returncode == 1 and json.loads(rb.stdout)["cases"][0]["runs"][0]["status"] == "timeout", "timeout identified")
+
+        # 8. Without a GPU and without --allow-no-gpu: exit 5, nothing launched.
+        dump.unlink()
+        rg = run(cli, ["benchmark", "--engine-bin", str(stub), "--model", str(model), "--tokens", "1,2", "--json"], senv)
+        if json.loads(rg.stdout)["gpu_available"] is False:
+            check(rg.returncode == 5 and not dump.exists(), "no GPU: exit 5 and engine not started")
+
+        # 9. cpu suite refuses functional tests as benchmarks.
+        rc = run(cli, ["benchmark", "--suite", "cpu", "--cpu-bench-bin", str(tmp / "strata_optmus_cli_test"), "--dry-run"], env)
+        check(rc.returncode == 2, "cpu suite rejects *_test binaries")
+        rc = run(cli, ["benchmark", "--suite", "cpu", "--dry-run"], env)
+        check(rc.returncode == 2, "cpu suite requires an explicit benchmark binary")
+
+        # 10. dry-run validates and prints the plan.
+        rd = run(cli, ["benchmark", "--model", str(model), "--tokens", "1,2,3", "--kernel", "xmad", "--dry-run", "--json"], senv)
+        check(rd.returncode == 0 and json.loads(rd.stdout)["status"] == "dry_run", "dry-run ok")
+
+    print("strata_optmus_benchmark_test: ALL PASSED")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

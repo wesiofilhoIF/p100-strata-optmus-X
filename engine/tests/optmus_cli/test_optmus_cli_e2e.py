@@ -189,7 +189,9 @@ def main() -> int:
         rb_dry = run(cli, ["benchmark", "--suite", "engine", "--kernel", "xmad", "--dry-run", "--json"], env)
         check(rb_dry.returncode == 0 and json.loads(rb_dry.stdout)["dry_run"] is True, "benchmark dry-run ok")
         if not ddata["hardware"]["gpu_available"]:
-            rb_nogpu = run(cli, ["benchmark", "--suite", "engine", "--json"], env)
+            fake_model = tmp / "fake-model.gguf"
+            fake_model.write_bytes(b"GGUF")
+            rb_nogpu = run(cli, ["benchmark", "--suite", "engine", "--model", str(fake_model), "--json"], env)
             check(rb_nogpu.returncode == 5 and json.loads(rb_nogpu.stdout)["status"] == "hardware_unavailable",
                   f"benchmark without GPU exits 5 (got {rb_nogpu.returncode})")
 
