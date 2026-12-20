@@ -8,6 +8,7 @@
 #include "xdg_paths.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <csignal>
@@ -413,6 +414,27 @@ DoctorReport build_doctor_report(const Config& cfg,
             "g++-14 is recommended as host compiler with CUDA 12.8 on Arch Linux");
     }
 
+    // Private files: the config can hold server.api_key and the logs/runconfig describe the running service.
+    {
+        std::string loose;
+        auto want = [&](const std::string& path, int max_bits) {
+            const int bits = path_mode_bits(path);
+            if (bits >= 0 && (bits & ~max_bits & 0777) != 0) {
+                char b[16];
+                std::snprintf(b, sizeof b, "%04o", bits);
+                loose += (loose.empty() ? "" : "; ") + path + " is " + b;
+            }
+        };
+        for (const std::string* d : {&xdg.config_dir, &xdg.state_dir, &xdg.cache_dir}) want(*d, 0700);
+        for (const std::string* f : {&xdg.config_file, &xdg.state_file, &xdg.runconfig_file, &xdg.log_file}) want(*f, 0600);
+        if (loose.empty()) {
+            add("private_files", "ok", "config, state and log files are private to this user", "");
+        } else {
+            add("private_files", "warn", "sensitive files are readable by other users",
+                loose + " (run 'strata-optmus setup' or 'chmod go-rwx' to tighten; the CLI itself now writes 0600/0700)");
+        }
+    }
+
     // Engine binary
     if (!rep.paths.engine_bin.empty()) {
         add("engine_bin", "ok", rep.paths.engine_bin, "resolved via " + rep.paths.engine_source);
@@ -521,9 +543,12 @@ int cmd_setup(int argc, char** argv, const XdgPaths& xdg, const EnvMap& env) {
     std::string io_err;
 
     auto maybe_mkdir = [&](const std::string& dir) -> bool {
-        if (file_exists(dir)) return true;
-        actions.push_back(std::string(dry_run ? "would create dir: " : "created dir: ") + dir);
-        if (!dry_run) return ensure_dir(dir, io_err);
+        const bool existed_dir = file_exists(dir);
+        if (!existed_dir) actions.push_back(std::string(dry_run ? "would create dir: " : "created dir: ") + dir);
+        if (dry_run) return true;
+        const int before = path_mode_bits(dir);
+        if (!ensure_private_dir(dir, io_err)) return false;   // 0700, owned by this user; tightens an existing one
+        if (existed_dir && before >= 0 && path_mode_bits(dir) != before) actions.push_back("restricted permissions: " + dir);
         return true;
     };
 
@@ -742,6 +767,7 @@ int cmd_config(int argc, char** argv, const XdgPaths& xdg) {
             for (const auto& k : list_config_keys()) {
                 std::string v, gerr;
                 config_get(cfg, k, v, gerr);
+                if (k == "server.api_key" && !v.empty()) v = "<redacted>";   // 'config get server.api_key' prints it on request
                 kv[k] = v;
             }
             JsonBuilder jb;
@@ -752,9 +778,11 @@ int cmd_config(int argc, char** argv, const XdgPaths& xdg) {
             jb.end_object();
             std::printf("%s\n", jb.str().c_str());
         } else {
+            Config shown = cfg;
+            if (!shown.server.api_key.empty()) shown.server.api_key = "<redacted>";
             std::printf("# file: %s (%s)\n%s",
                         xdg.config_file.c_str(), existed ? "loaded" : "defaults",
-                        serialize_config_toml(cfg).c_str());
+                        serialize_config_toml(shown).c_str());
         }
         return 0;
     }
@@ -867,6 +895,37 @@ int cmd_config(int argc, char** argv, const XdgPaths& xdg) {
 
     std::fprintf(stderr, "error: unknown config subcommand '%s'\n", sub.c_str());
     return rc_of(ExitCode::InvalidUsage);
+}
+
+// The API key must never be echoed by the CLI itself (dry-run, --json, config show): mask secret-looking values.
+bool is_secret_name(const std::string& name) {
+    static const char* kWords[] = {"API_KEY", "APIKEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD"};
+    std::string up;
+    for (char c : name) up += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    for (const char* w : kWords) {
+        if (up.find(w) != std::string::npos) return true;
+    }
+    return false;
+}
+
+std::vector<std::string> redact_argv(const std::vector<std::string>& argv) {
+    std::vector<std::string> out = argv;
+    for (size_t i = 0; i < out.size(); ++i) {
+        if (out[i].rfind("--api-key=", 0) == 0) {
+            out[i] = "--api-key=<redacted>";
+        } else if (is_secret_name(out[i]) && out[i].rfind("--", 0) == 0 && i + 1 < out.size()) {
+            out[++i] = "<redacted>";
+        }
+    }
+    return out;
+}
+
+EnvMap redact_env(const EnvMap& env) {
+    EnvMap out = env;
+    for (auto& kv : out) {
+        if (is_secret_name(kv.first) && !kv.second.empty()) kv.second = "<redacted>";
+    }
+    return out;
 }
 
 int cmd_launch(int argc, char** argv, const XdgPaths& xdg, const EnvMap& env) {
@@ -1066,8 +1125,8 @@ int cmd_launch(int argc, char** argv, const XdgPaths& xdg, const EnvMap& env) {
         jb.field_str("kernel_mode", spec.kernel_mode);
         jb.field_str("executable", spec.executable);
         jb.field_str("engine_bin", spec.engine_bin);
-        jb.field_str_array("argv", spec.argv);
-        jb.field_str_map("env", spec.env);
+        jb.field_str_array("argv", redact_argv(spec.argv));
+        jb.field_str_map("env", redact_env(spec.env));
         jb.field_str_array("unset_env", spec.unset_env);
         jb.field_str("host", spec.host);
         jb.field_int("port", spec.port);
@@ -1086,11 +1145,11 @@ int cmd_launch(int argc, char** argv, const XdgPaths& xdg, const EnvMap& env) {
         std::printf("  executable : %s\n", spec.executable.c_str());
         std::printf("  engine     : %s\n", spec.engine_bin.c_str());
         std::printf("  argv       :");
-        for (const auto& a : spec.argv) std::printf(" %s", a.c_str());
+        for (const auto& a : redact_argv(spec.argv)) std::printf(" %s", a.c_str());
         std::printf("\n");
         if (!spec.env.empty()) {
             std::printf("  env        :\n");
-            for (const auto& kv : spec.env) std::printf("    %s=%s\n", kv.first.c_str(), kv.second.c_str());
+            for (const auto& kv : redact_env(spec.env)) std::printf("    %s=%s\n", kv.first.c_str(), kv.second.c_str());
         }
         for (const auto& w : spec.warnings) std::printf("  WARN       : %s\n", w.c_str());
     } else {
@@ -1542,7 +1601,7 @@ int cmd_benchmark(int argc, char** argv, const XdgPaths& xdg, const EnvMap& env)
         for (auto& c : cases) {
             if (!c.tokens_file.empty()) {
                 std::string werr;
-                if (!write_file_atomic(c.tokens_file, join_tokens(c.tokens) + "\n", werr)) {
+                if (!write_private_file_atomic(c.tokens_file, join_tokens(c.tokens) + "\n", werr)) {
                     finish_with("error", werr, ExitCode::RuntimeError);
                     break;
                 }
@@ -1818,9 +1877,9 @@ int cmd_logs(int argc, char** argv, const XdgPaths& xdg) {
             return 0;
         }
         if (file_exists(log_path)) {
-            std::ofstream ofs(log_path, std::ios::binary | std::ios::trunc);
-            if (!ofs) {
-                std::fprintf(stderr, "error: cannot truncate '%s'\n", log_path.c_str());
+            std::string terr;
+            if (!truncate_private_file(log_path, terr)) {
+                std::fprintf(stderr, "error: %s\n", terr.c_str());
                 return rc_of(ExitCode::RuntimeError);
             }
         }

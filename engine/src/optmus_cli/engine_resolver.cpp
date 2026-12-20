@@ -613,7 +613,6 @@ bool build_launch_spec(const Config& base_cfg,
     jb.field_str("model_name", model_name);
     if (!cfg.hardware.gpu.empty()) jb.field_str("gpu", cfg.hardware.gpu);
     if (!cfg.model.tokenizer_dir.empty()) jb.field_str("tokenizer", cfg.model.tokenizer_dir);
-    if (!cfg.server.api_key.empty()) jb.field_str("api_key", cfg.server.api_key);
     if (cfg.server.idle_unload_s > 0.0) jb.field_double("idle_unload_s", cfg.server.idle_unload_s, 1);
     if (cfg.server.lazy_load) jb.field_bool("lazy_load", true);
     jb.end_object();
@@ -639,10 +638,9 @@ bool build_launch_spec(const Config& base_cfg,
         spec.argv.push_back("--tokenizer");
         spec.argv.push_back(cfg.model.tokenizer_dir);
     }
-    if (!cfg.server.api_key.empty()) {
-        spec.argv.push_back("--api-key");
-        spec.argv.push_back(cfg.server.api_key);
-    }
+    // The key travels in the child's environment (STRATA_API_KEY, which server.py reads): /proc/PID/environ is
+    // readable only by the same user, while an --api-key argument is visible to every local user in `ps`.
+    if (!cfg.server.api_key.empty()) spec.env["STRATA_API_KEY"] = cfg.server.api_key;
     if (!cfg.hardware.gpu.empty()) {
         spec.argv.push_back("--gpu");
         spec.argv.push_back(cfg.hardware.gpu);

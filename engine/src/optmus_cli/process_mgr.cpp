@@ -239,22 +239,23 @@ ExitCode launch_managed(const LaunchSpec& spec,
         return ExitCode::Ok;
     }
 
-    if (!ensure_parent_dir(xdg.log_file, err)) return ExitCode::RuntimeError;
-    if (!ensure_parent_dir(xdg.state_file, err)) return ExitCode::RuntimeError;
+    // Everything below lives in this program's own directories and may hold secrets (the runconfig, the engine
+    // log): private directories (0700), private files (0600), no symlink followed.
+    for (const std::string* f : {&xdg.state_file, &xdg.log_file}) {
+        const std::string dir = std::filesystem::path(*f).parent_path().string();
+        if (!dir.empty() && !ensure_private_dir(dir, err)) return ExitCode::RuntimeError;
+    }
 
     if (spec.write_runconfig) {
-        if (!write_file_atomic(spec.runconfig_path, spec.runconfig_json, err)) {
+        if (!write_private_file_atomic(spec.runconfig_path, spec.runconfig_json, err)) {
             return ExitCode::RuntimeError;
         }
     }
 
     int log_fd = -1;
     if (!foreground) {
-        log_fd = ::open(xdg.log_file.c_str(), O_CREAT | O_APPEND | O_WRONLY | O_CLOEXEC, 0644);
-        if (log_fd < 0) {
-            err = "cannot open log file '" + xdg.log_file + "': " + std::strerror(errno);
-            return ExitCode::RuntimeError;
-        }
+        log_fd = open_private_append(xdg.log_file, err);
+        if (log_fd < 0) return ExitCode::RuntimeError;
     }
 
     pid_t pid = ::fork();
@@ -304,7 +305,7 @@ ExitCode launch_managed(const LaunchSpec& spec,
     st.started_at_iso = current_iso_utc();
     st.signature = spec.signature;
 
-    if (!write_file_atomic(xdg.state_file, serialize_instance_state(st), err)) {
+    if (!write_private_file_atomic(xdg.state_file, serialize_instance_state(st), err)) {
         ::kill(pid, SIGTERM);
         int wst = 0;
         ::waitpid(pid, &wst, 0);

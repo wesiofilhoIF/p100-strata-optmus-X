@@ -372,7 +372,7 @@ std::string serialize_config_toml(const Config& cfg) {
 }
 
 bool save_config_file(const std::string& path, const Config& cfg, std::string& err) {
-    return write_file_atomic(path, serialize_config_toml(cfg), err);
+    return write_private_file_atomic(path, serialize_config_toml(cfg), err);
 }
 
 bool validate_config(const Config& cfg,

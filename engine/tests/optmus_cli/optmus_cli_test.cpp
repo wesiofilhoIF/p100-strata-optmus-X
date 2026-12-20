@@ -8,7 +8,11 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <string>
+#include <unistd.h>
+#include <sys/stat.h>
+#include <fcntl.h>
 #include <vector>
 
 using namespace strata::optmus;
@@ -258,6 +262,87 @@ void test_resolver_and_env_precedence() {
 
 }  // namespace
 
+void test_secure_file_helpers() {
+    namespace fs = std::filesystem;
+    char tmpl[] = "/tmp/optmus-sec-XXXXXX";
+    char* made = ::mkdtemp(tmpl);
+    check(made != nullptr, "mkdtemp");
+    const std::string root = made;
+    std::string err;
+    auto mode_of = [](const std::string& p) { return path_mode_bits(p); };
+
+    // missing components are created 0700 whatever the umask
+    const mode_t old_umask = ::umask(0);
+    check(ensure_dir(root + "/a/b/c", err), "ensure_dir nested");
+    check(mode_of(root + "/a") == 0700 && mode_of(root + "/a/b/c") == 0700, "ensure_dir creates 0700 even with umask 0");
+
+    // atomic write: exactly 0600 (umask 0 must not widen it), content intact, no temp left behind
+    const std::string f = root + "/a/secret.toml";
+    check(write_file_atomic(f, "api_key = \"k\"\n", err), "write_file_atomic");
+    check(mode_of(f) == 0600, "file is 0600");
+    std::string back;
+    check(read_text_file(f, back, err) && back == "api_key = \"k\"\n", "content roundtrip");
+    size_t leftovers = 0;
+    for (const auto& e : fs::directory_iterator(root + "/a")) {
+        if (e.path().filename().string().find(".tmp.") != std::string::npos) ++leftovers;
+    }
+    check(leftovers == 0, "no temporary file left behind");
+
+    // replacing an existing, looser file tightens it
+    ::chmod(f.c_str(), 0644);
+    check(write_file_atomic(f, "x", err) && mode_of(f) == 0600, "rewrite tightens a 0644 file");
+
+    // a symlink at the target is refused, and its destination is untouched
+    const std::string victim = root + "/victim.txt";
+    check(write_file_atomic(victim, "orig", err), "victim file");
+    const std::string link = root + "/a/link.toml";
+    check(::symlink(victim.c_str(), link.c_str()) == 0, "symlink");
+    check(!write_file_atomic(link, "pwned", err) && err.find("symbolic link") != std::string::npos, "symlink target refused");
+    check(read_text_file(victim, back, err) && back == "orig", "symlink destination untouched");
+
+    // a pre-planted temp-file symlink is never written through
+    const std::string planted = root + "/a/p.toml.tmp." + std::to_string(static_cast<long long>(::getpid()));
+    check(::symlink(victim.c_str(), planted.c_str()) == 0, "plant tmp symlink");
+    check(write_file_atomic(root + "/a/p.toml", "data", err), "write succeeds using another temp name");
+    check(read_text_file(victim, back, err) && back == "orig", "planted symlink not followed");
+
+    // a non-regular target (directory) is refused
+    check(!write_file_atomic(root + "/a/b", "x", err), "directory target refused");
+
+    // private dirs: loose mode is tightened, a symlink to a dir we own is accepted, a file is rejected
+    check(ensure_dir(root + "/loose", err), "loose dir");
+    ::chmod((root + "/loose").c_str(), 0755);
+    check(ensure_private_dir(root + "/loose", err) && mode_of(root + "/loose") == 0700, "private dir tightened to 0700");
+    check(!ensure_private_dir(f, err), "a regular file is not a private dir");
+    check(::symlink((root + "/loose").c_str(), (root + "/linkdir").c_str()) == 0, "dir symlink");
+    check(ensure_private_dir(root + "/linkdir", err), "symlink to an owned dir accepted");
+
+    // write_private_file_atomic tightens its parent
+    ::chmod((root + "/loose").c_str(), 0755);
+    check(write_private_file_atomic(root + "/loose/x.json", "{}", err) && mode_of(root + "/loose") == 0700 && mode_of(root + "/loose/x.json") == 0600,
+          "write_private_file_atomic: 0700 parent, 0600 file");
+
+    // private append log: created 0600, a looser pre-existing one is tightened, a symlink is refused
+    const std::string log = root + "/loose/l.log";
+    int fd = open_private_append(log, err);
+    check(fd >= 0 && mode_of(log) == 0600, "log created 0600");
+    if (fd >= 0) ::close(fd);
+    ::chmod(log.c_str(), 0644);
+    fd = open_private_append(log, err);
+    check(fd >= 0 && mode_of(log) == 0600, "existing 0644 log tightened");
+    if (fd >= 0) ::close(fd);
+    check(::symlink(victim.c_str(), (root + "/loose/ll.log").c_str()) == 0, "log symlink");
+    fd = open_private_append(root + "/loose/ll.log", err);
+    check(fd < 0, "logging through a symlink refused");
+    check(!truncate_private_file(root + "/loose/ll.log", err), "truncating through a symlink refused");
+    check(read_text_file(victim, back, err) && back == "orig", "symlinked log destination untouched");
+    check(path_mode_bits(root + "/does-not-exist") == -1, "path_mode_bits of a missing path");
+
+    ::umask(old_umask);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
+
 void test_bench_helpers() {
     std::vector<int64_t> t;
     std::string err;
@@ -333,6 +418,7 @@ int main() {
     test_proc_stat_parser();
     test_resolver_and_env_precedence();
     test_bench_helpers();
+    test_secure_file_helpers();
 
     std::printf("strata_optmus_cli_test: %d checks, %d failed\n", g_checks, g_fails);
     return g_fails == 0 ? 0 : 1;
