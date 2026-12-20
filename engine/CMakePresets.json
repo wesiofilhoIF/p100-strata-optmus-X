@@ -54,13 +54,62 @@
         "STRATA_PORTABLE": "ON",
         "CMAKE_HIP_ARCHITECTURES": "gfx1100;gfx1201"
       }
+    },
+    {
+      "name": "p100-optmus-cpu",
+      "displayName": "P100 Optmus X CPU-only CLI and tests",
+      "description": "Configures the native strata-optmus CLI and offline tests without CUDA.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_POLICY_VERSION_MINIMUM": "3.5",
+        "STRATA_ENABLE_CUDA": "OFF",
+        "STRATA_GEOMETRY": "q4_lite",
+        "STRATA_BUILD_OPTMUS_CLI": "ON",
+        "STRATA_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "p100-sm60",
+      "displayName": "Tesla P100 (sm_60 / GP100) CUDA 12.8 + q4_lite",
+      "description": "Configures P100 Strata Optmus X for Tesla P100 (sm_60) using CUDA 12.8 and g++-14 (CUDA 13+ dropped sm_60).",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_POLICY_VERSION_MINIMUM": "3.5",
+        "CMAKE_C_COMPILER": "/usr/bin/gcc-14",
+        "CMAKE_CXX_COMPILER": "/usr/bin/g++-14",
+        "CMAKE_CUDA_COMPILER": "/opt/cuda-12.8/bin/nvcc",
+        "CMAKE_CUDA_HOST_COMPILER": "/usr/bin/g++-14",
+        "CUDAToolkit_ROOT": "/opt/cuda-12.8",
+        "CMAKE_CUDA_ARCHITECTURES": "60",
+        "STRATA_ENABLE_CUDA": "ON",
+        "STRATA_EXPERIMENTAL_SM60": "ON",
+        "STRATA_GEOMETRY": "q4_lite",
+        "STRATA_BUILD_OPTMUS_CLI": "ON",
+        "STRATA_BUILD_TESTS": "ON"
+      }
     }
   ],
   "buildPresets": [
     { "name": "cpu-check", "configurePreset": "cpu-check", "jobs": 0 },
     { "name": "cpu-check-native", "configurePreset": "cpu-check-native", "jobs": 0 },
     { "name": "cuda-compile", "configurePreset": "cuda-compile", "targets": ["strata"], "jobs": 0 },
-    { "name": "hip-compile", "configurePreset": "hip-compile", "targets": ["strata"], "jobs": 0 }
+    { "name": "hip-compile", "configurePreset": "hip-compile", "targets": ["strata"], "jobs": 0 },
+    {
+      "name": "p100-optmus-cpu",
+      "configurePreset": "p100-optmus-cpu",
+      "targets": ["strata-optmus", "strata-gguf", "strata_optmus_cli_test"],
+      "jobs": 0
+    },
+    {
+      "name": "p100-sm60",
+      "configurePreset": "p100-sm60",
+      "targets": ["strata", "strata-optmus", "strata-gguf"],
+      "jobs": 2
+    }
   ],
   "testPresets": [
     {
@@ -73,6 +122,20 @@
       "name": "cpu-check-native",
       "configurePreset": "cpu-check-native",
       "inherits": "cpu-check"
+    },
+    {
+      "name": "p100-optmus-cpu",
+      "configurePreset": "p100-optmus-cpu",
+      "output": { "outputOnFailure": true, "shortProgress": true },
+      "execution": { "timeout": 120, "noTestsAction": "error", "jobs": 2 },
+      "filter": { "include": { "name": "^strata_optmus_" } }
+    },
+    {
+      "name": "p100-sm60",
+      "configurePreset": "p100-sm60",
+      "output": { "outputOnFailure": true, "shortProgress": true },
+      "execution": { "timeout": 120, "noTestsAction": "error", "jobs": 2 },
+      "filter": { "include": { "name": "^strata_optmus_" } }
     }
   ]
 }
