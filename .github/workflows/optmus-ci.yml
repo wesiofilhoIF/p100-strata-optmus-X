@@ -1,0 +1,87 @@
+name: optmus-ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cli-and-tests:
+    name: CPU CLI, tests & packaging checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build python3 g++
+
+      - name: Configure CPU preset
+        working-directory: engine
+        run: cmake --preset p100-optmus-cpu
+
+      - name: Build CLI and unit tests
+        working-directory: engine
+        run: cmake --build --preset p100-optmus-cpu --parallel 4
+
+      - name: Run Optmus CLI test suite
+        working-directory: engine
+        run: ctest --preset p100-optmus-cpu
+
+      - name: Verify CLI does not link CUDA runtime
+        run: |
+          ldd engine/build/p100-optmus-cpu/strata-optmus | tee /tmp/optmus-ldd.txt
+          ! grep -E 'libcuda|libcudart' /tmp/optmus-ldd.txt
+
+      - name: Shell syntax checks
+        run: |
+          bash -n packaging/arch/PKGBUILD
+          bash -n packaging/bin/strata-optmus-engine.in
+          bash -n packaging/completions/strata-optmus.bash
+
+  cuda12-sm60-compile:
+    name: CUDA 12.8 sm_60 compile check (manual)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    container:
+      image: nvidia/cuda:12.8.1-devel-ubuntu24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends cmake ninja-build g++-14 gcc-14 python3 git
+
+      - name: Configure CUDA 12.8 sm_60 (q4_lite)
+        run: |
+          cmake -S engine -B engine/build/ci-sm60 -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DCMAKE_C_COMPILER=/usr/bin/gcc-14 \
+            -DCMAKE_CXX_COMPILER=/usr/bin/g++-14 \
+            -DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc \
+            -DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-14 \
+            -DCMAKE_CUDA_ARCHITECTURES=60 \
+            -DSTRATA_ENABLE_CUDA=ON \
+            -DSTRATA_EXPERIMENTAL_SM60=ON \
+            -DSTRATA_GEOMETRY=q4_lite \
+            -DSTRATA_BUILD_OPTMUS_CLI=ON \
+            -DSTRATA_BUILD_TESTS=ON
+
+      - name: Build CLI and selected sm_60 host tests
+        run: |
+          ninja -C engine/build/ci-sm60 -j2 \
+            strata-optmus strata_optmus_cli_test ksigns_lut_sm60_test h2_expert_layout_test
+
+      - name: Run Optmus CLI and host-only tests
+        run: |
+          ctest --test-dir engine/build/ci-sm60 --output-on-failure \
+            -R '^(strata_optmus_|ksigns_lut_sm60_test$|h2_expert_layout_test$)'
