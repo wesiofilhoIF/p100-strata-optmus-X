@@ -178,6 +178,11 @@ if(STRATA_BUILD_OPTMUS_CLI)
           COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/optmus_cli/test_pkgbuild.py"
                   "${_optmus_repo_root}")
       endif()
+      if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/optmus_cli/test_p100_parity_matrix.py")
+        add_test(NAME strata_optmus_parity_matrix_test
+          COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/optmus_cli/test_p100_parity_matrix.py"
+                  "${_optmus_repo_root}")
+      endif()
     endif()
   endif()
 
