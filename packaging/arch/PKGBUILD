@@ -20,6 +20,9 @@ optdepends=(
   'python-requests: Server HTTP client support'
   'python-numpy: Server numeric utilities'
   'python-pillow: Optional vision image support'
+  'python-rich: Terminal dashboard formatting in bundled strata_cli'
+  'python-truststore: System TLS certificate store support in strata_control'
+  'python-zstandard: Zstandard support for manifest utilities in strata_control'
   'bash-completion: Bash command completion for strata-optmus'
   'fish: Fish command completion for strata-optmus'
 )
