@@ -146,9 +146,13 @@ Varredura de `git grep` nos arquivos rastreados: **nenhuma string em formato de 
 ## 7. ETAPA 8 — Tamanho do repositório (somente leitura; nada removido)
 Rastreado: 9846 arquivos, **180,1 MB**; `.git` 58 MB (pack 55,96 MiB, ~23 commits agora); `build/` (21 MB) e `engine/build/` (agora bem maior, ver abaixo) são ignorados. Os "258 MB" ≈ 180 + 58 + extras. Maiores: `docs/media/pagoda-preview.webp` 9,6 MB (o maior), `docs/bench-results` 39,6 MB (jsonl do upstream), `terminal/data/settings-register.json` 2,3 MB (+0,1 MB após o enxerto), fixtures `engine/tests/data/clean_p2` ~4,4 MB, `engine/src/program/generate.cpp` 2,2 MB. Duplicatas pequenas: `draft_vocab_en.bin` (158 KB ×2), `nc_tekken_unicode.hpp` (66 KB ×2), dois schemas tauri. **Recomendações (não executadas):** reencodar/remover o `pagoda-preview.webp`, arquivar `docs/bench-results`; **não** fatiar árvores HIP/SYCL/Metal/app (quebra a sincronia com o upstream e o `tools/check`). Atenção: `engine/build/p100-optmus-cpu-san` e `engine/build/p100-sm60` ocupam disco local (gitignored); apague com `rm -rf` se precisar de espaço.
 
-## 8. ETAPA 7 (restante) — Pendências de pacote Arch
-- Executar um `makepkg` real em CPU-only (`STRATA_OPTMUS_CUDA=off`) com fonte local (`git+file://...`) num diretório temporário, rodar `namcap` no `.pkg.tar.zst` e inspecionar `pacman -Qlp` para confirmar que nada colide com `/usr/bin/strata` (o `test_pkgbuild.py` atual é só estático). Nada disso foi executado.
-- Decidir sobre `-march=native` do ggml-cpu no pacote (**confirmado presente** no alvo `strata` CUDA, ver seção 6) e declarar as dependências de runtime `libcuda`/cuBLAS 12 no PKGBUILD CUDA.
+## 8. ETAPA 7 (restante) — Pacote Arch: `makepkg` real executado (CPU-only)
+
+**Feito (20/12/2026):** `STRATA_OPTMUS_CUDA=off STRATA_OPTMUS_JOBS=12 makepkg -f --noconfirm --skippgpcheck` numa pasta temporária, com a cópia do PKGBUILD apontando a fonte para o repositório local (`git+file://...#branch=main`; o PKGBUILD commitado continua apontando para o GitHub e **não foi alterado nessa linha**). Sem `-s`: **nada foi instalado e nenhum pacote do sistema foi tocado.** Resultado: **`makepkg` exit 0**, incluindo o `check()` (os 6 testes `strata_optmus_*` passam dentro do makepkg). Pacote: ~2,5 MiB comprimido, ~7,9 MiB instalado.
+- Conteúdo: `/usr/bin/strata-optmus`, `/usr/bin/strata-optmus-engine`, `/usr/lib/strata-optmus/strata-gguf`, completions bash/fish, `/usr/share/strata-optmus/` (config de exemplo + `terminal/`), licenças. **Nenhum `/usr/bin/strata`**: não colide com o Strata original (e nenhum pacote instalado possui `/usr/bin/strata` neste host).
+- `namcap` no pacote: **0 erros**; 696 avisos, dos quais 683 são "Referenced python module ... is an uninstalled dependency" (heurística sobre `terminal/`, que importa módulos relativos ao próprio diretório; não são dependências faltando) e o resto, dependências opcionais python já listadas em `optdepends`. O CLI linka só `libstdc++`, `libm`, `libgcc_s`, `libc` (nenhuma lib CUDA).
+- Dois defeitos reais achados por esse teste e corrigidos (commit `fix(arch): depend on bash...`): `strata-optmus-engine` é bash mas `bash` não estava em `depends`; e as licenças eram instaladas em dois diretórios (`strata-optmus` e `strata-optmus-git`). Pacote reconstruído e conferido: um diretório só, `bash` em `Depends`. `.SRCINFO` regenerado.
+- **Não feito:** instalar o pacote (`pacman -U` é mudança global do sistema, não autorizada), rodar o servidor a partir de `/usr/share/strata-optmus` (depende da instalação), e o **pacote com CUDA** (`STRATA_OPTMUS_CUDA=on`): a compilação CUDA foi validada pelo script de CI (seção 6), mas não via `makepkg`. Pendente: declarar `nvidia-utils` (libcuda.so.1) e cuBLAS 12 como dependências de runtime do pacote CUDA, e decidir `-march=native` (seção 6).
 
 ## 9. ETAPA 9 — Otimizações P100 preservadas / riscos de memória
 - Nenhuma otimização P100 foi removida ou tornada padrão: os 18 switches (`STRATA_IQ_SM60_IMPL`, `..._SMEM_GRID`, `..._SMEM_SIGNS`, `P100_PREFILL_FAST`, `PF_H2_SM60`, `HGEMM_SM60`, `ATTN_SM60_HFMA2`, `SCORES_DX_HFMA2`, `Q8_SM60_HFMA2`, `GR_Q8_SM60=12`, `MTP_HC_Q8`, `MTP_PENALTY`, `MTP_PENALTY_TEMP`, `DF2_HFMA2`, `DF2_HEAD_Q4`, `NVFP4_SM60`, `NVFP4_AVX2_PACKED`, `KQ256`) continuam **opt-in**; o baseline do benchmark/paridade os remove do ambiente. Apenas registrados em `settings-register.json` (status `opt-in`, dono `p100-sm60`).
@@ -159,7 +163,8 @@ Rastreado: 9846 arquivos, **180,1 MB**; `.git` 58 MB (pack 55,96 MiB, ~23 commit
 - Árvore CUDA `p100-sm60`: build de 213 passos OK + 8/8 testes host-only (seção 6).
 - Árvore sanitizada: suíte completa **262/262** (252 executados + 10 skipped), 940 s, após as correções de UBSan (5.2); depois disso o CLI mudou (item 4) e os 6 `strata_optmus_*` foram reexecutados sob ASan+UBSan: 6/6.
 - `tools/check --only docs`: 7/7 (local e clone raso). `makepkg --printsrcinfo` == `.SRCINFO`; `namcap PKGBUILD` sem saída; `bash -n` em PKGBUILD/wrapper/completion/script de CI; YAML do workflow válido (PyYAML; sem `actionlint`/`shellcheck` no host).
-- **Não executado:** makepkg real, job de CI novo (nenhum), qualquer coisa em GPU, `py-tests` upstream completos (44 min).
+- `makepkg` real CPU-only: exit 0 + `check()` 6/6 + `namcap` 0 erros (seção 8).
+- **Não executado:** `makepkg` com CUDA, job de CI novo (nenhum), qualquer coisa em GPU, `py-tests` upstream completos (44 min).
 
 ## 11. Decisões importantes
 - Não regenerar `settings-register.json` com `--no-git` (apaga campos de histórico): enxerto das 44 entradas.
@@ -174,7 +179,7 @@ Rastreado: 9846 arquivos, **180,1 MB**; `.git` 58 MB (pack 55,96 MiB, ~23 commit
 1. `git status`; revisar e commitar o que sobrou (`ci(sm60): ...`, este handoff). **Não dar push sem decisão do usuário.**
 2. UBSan (5.2): **concluído** para CPU (262/262). Só refazer se tocar em código de quantização/CPU (`ctest --preset p100-optmus-cpu-san`, ~16 min).
 3. Compilação CUDA: **feita** (seção 6). Repetir só se mudar CUDA/CMake: `CUDA_ROOT=/opt/cuda-12.8 JOBS=6 .github/scripts/cuda12_sm60_compile.sh` (**um build por vez**, `/opt/cuda` é 13.5 e NÃO serve; log em arquivo, monitorar swap).
-4. `makepkg` real em CPU-only e `namcap` no pacote (seção 8).
+4. `makepkg` CPU-only e `namcap`: **feitos** (seção 8). Falta o `makepkg` com `STRATA_OPTMUS_CUDA=on` e a decisão do `-march=native`.
 5. (feito) árvore normal reconstruída e 6/6.
 6. Com a **P100 física**: `tools/p100_parity_matrix.py` (calibrar `--logit-tol` com `baseline_repeat`), `strata-optmus benchmark --suite engine` com repetições, amostragem de VRAM (não existe), validar orçamento de memória do Qwen4-35B ISTA e a viabilidade de contexto longo com KV quantizado.
 7. Rodar manualmente no GitHub o job `cuda12-sm60-compile` (e `cpu-sanitizers-full`) depois do push autorizado.
