@@ -1,0 +1,22 @@
+# strata-nemochonk-p100
+
+NemoChonk-Nano-95B-A7B for the Tesla P100 (cc 6.0). Built only with `-DSTRATA_BUILD_NEMOCHONK_P100=ON` (CUDA 12, sm_60).
+
+Source: `nemochonk-95b-ud-q4-k-xl/` of zzzprojectpage/P100-Strata-Special-Kernels, commit eb3d2e474 (MIT, see
+`notices/P100-STRATA-SPECIAL-KERNELS.txt`), which also contains that author's earlier UD-Q8_K_XL kernels.
+
+| Files | Origin |
+|---|---|
+| `nc_cpu_mxfp4*`, `nc_engine.*`, `nc_gguf.hpp`, `nc_http_server.hpp`, `nc_kernels.*`, `nc_kquant_kernels.cu`, `nc_main.cpp`, `nc_unit_test.cpp`, `include/.../dp4a.hpp` | Q4 bundle, unchanged |
+| `nc_config.hpp`, `nc_tekken.hpp` | Q8 bundle, unchanged (the Q4 bundle does not include them) |
+| `nc_elastic.hpp`, `nc_iq_tables.hpp`, `nc_safetensors.hpp`, `nc_sk_dispatch.cpp`, `nc_tekken_unicode.hpp` | Strata, commit a4ef6f0 |
+| `nc_dflash2.hpp`, `CMakeLists.txt` | written for this fork |
+
+It is kept apart from `src/nemochonk` because the bundle is based on a much older version of that engine: most of
+its files conflict with v0.2.35, whose NemoChonk engine does not support the P100.
+
+Not ported: the bundle's `server.py` / `nemochonk_dialect.py` changes and its tokenizer and draft-vocabulary tools, so
+the Strata launcher does not start this engine. `--dflash2` is refused (its source was not published).
+
+Nothing here has run on a P100 in this fork. The author's run uses `--conversation-cache-mib 16384`; with 16 GB of
+system RAM that must be lowered, and most experts (about 76% in the author's run) live outside VRAM.
