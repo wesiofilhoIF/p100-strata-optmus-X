@@ -1,0 +1,126 @@
+# Maintainer: wesiofilhoIF <wesiofilhoIF@users.noreply.github.com>
+pkgname=strata-optmus-git
+pkgver=0.1.0.r2.gcffc15c
+pkgrel=1
+pkgdesc='Native CLI and Tesla P100 (sm_60) opt-in fork of Strata (does not replace upstream strata)'
+arch=('x86_64')
+url='https://github.com/wesiofilhoIF/p100-strata-optmus-X'
+license=('MIT')
+depends=('gcc-libs' 'glibc')
+makedepends=('cmake' 'ninja' 'git' 'python')
+optdepends=(
+  'cuda: CUDA 12.x toolkit for building Tesla P100 (sm_60) engine kernels'
+  'gcc14: Host compiler recommended with CUDA 12.8 on Arch Linux'
+  'nvidia-utils: GPU detection and libcuda.so.1 runtime for NVIDIA cards'
+  'python: OpenAI-compatible HTTP server wrapper (terminal/serve/server.py)'
+  'python-jinja: Server chat template rendering'
+  'python-yaml: Server configuration parsing'
+  'python-regex: Server tokenizer support'
+  'python-psutil: Server memory monitoring'
+  'python-requests: Server HTTP client support'
+  'python-numpy: Server numeric utilities'
+  'python-pillow: Optional vision image support'
+  'bash-completion: Bash command completion for strata-optmus'
+  'fish: Fish command completion for strata-optmus'
+)
+source=("${pkgname}::git+https://github.com/wesiofilhoIF/p100-strata-optmus-X.git")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "${srcdir}/${pkgname}"
+  printf '0.1.0.r%s.g%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+_detect_cuda12_root() {
+  local cand ver maj
+  for cand in "${CUDA_HOME:-}" /opt/cuda-12.8 /opt/cuda-12.9 /opt/cuda-12.6 /opt/cuda; do
+    [[ -n "$cand" && -x "${cand}/bin/nvcc" ]] || continue
+    ver="$("${cand}/bin/nvcc" --version 2>/dev/null | sed -n 's/.*release \([0-9][0-9]*\)\..*/\1/p' | head -n1)"
+    maj="${ver:-0}"
+    if [[ "$maj" == "12" ]]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
+build() {
+  local src="${srcdir}/${pkgname}"
+  local cuda_mode="${STRATA_OPTMUS_CUDA:-auto}"
+  local geom="${STRATA_OPTMUS_GEOMETRY:-q4_lite}"
+  local jobs="${STRATA_OPTMUS_JOBS:-2}"
+  local -a cmake_args=(
+    -S "${src}/engine"
+    -B "${srcdir}/build"
+    -G Ninja
+    -DCMAKE_BUILD_TYPE=Release
+    -DCMAKE_INSTALL_PREFIX=/usr
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+    -DSTRATA_GEOMETRY="${geom}"
+    -DSTRATA_BUILD_OPTMUS_CLI=ON
+    -DSTRATA_BUILD_TESTS=ON
+  )
+
+  local cuda_root=""
+  if [[ "$cuda_mode" == "on" ]]; then
+    cuda_root="$(_detect_cuda12_root || true)"
+    if [[ -z "$cuda_root" ]]; then
+      printf 'ERROR: STRATA_OPTMUS_CUDA=on requires a CUDA 12.x toolkit for sm_60.\n' >&2
+      return 1
+    fi
+  elif [[ "$cuda_mode" == "auto" ]]; then
+    cuda_root="$(_detect_cuda12_root || true)"
+  elif [[ "$cuda_mode" != "off" ]]; then
+    printf 'ERROR: STRATA_OPTMUS_CUDA must be auto, on, or off (got %s).\n' "$cuda_mode" >&2
+    return 1
+  fi
+
+  if [[ -n "$cuda_root" ]]; then
+    printf '==> Enabling CUDA 12.x sm_60 build using %s\n' "$cuda_root"
+    export PATH="${cuda_root}/bin:${PATH}"
+    export LD_LIBRARY_PATH="${cuda_root}/lib64${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+    cmake_args+=(
+      -DSTRATA_ENABLE_CUDA=ON
+      -DSTRATA_EXPERIMENTAL_SM60=ON
+      -DCMAKE_CUDA_ARCHITECTURES=60
+      -DCUDAToolkit_ROOT="${cuda_root}"
+      -DCMAKE_CUDA_COMPILER="${cuda_root}/bin/nvcc"
+    )
+    if [[ -x /usr/bin/g++-14 && -x /usr/bin/gcc-14 ]]; then
+      cmake_args+=(
+        -DCMAKE_C_COMPILER=/usr/bin/gcc-14
+        -DCMAKE_CXX_COMPILER=/usr/bin/g++-14
+        -DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-14
+      )
+    fi
+    if [[ "${STRATA_BUILD_NEMOCHONK_P100:-OFF}" == "ON" ]]; then
+      cmake_args+=(-DSTRATA_BUILD_NEMOCHONK_P100=ON)
+    fi
+  else
+    printf '==> CUDA 12.x not selected/found: building CPU-only CLI package\n'
+    cmake_args+=(-DSTRATA_ENABLE_CUDA=OFF)
+  fi
+
+  cmake "${cmake_args[@]}"
+  if [[ -n "$cuda_root" ]]; then
+    cmake --build "${srcdir}/build" --parallel "${jobs}" --target strata-optmus strata strata-gguf strata_optmus_cli_test
+    if [[ "${STRATA_BUILD_NEMOCHONK_P100:-OFF}" == "ON" ]]; then
+      cmake --build "${srcdir}/build" --parallel "${jobs}" --target strata-nemochonk-p100
+    fi
+  else
+    cmake --build "${srcdir}/build" --parallel "${jobs}" --target strata-optmus strata-gguf strata_optmus_cli_test
+  fi
+}
+
+check() {
+  ctest --test-dir "${srcdir}/build" --output-on-failure -R '^strata_optmus_'
+}
+
+package() {
+  DESTDIR="${pkgdir}" cmake --install "${srcdir}/build" --component optmus
+  if [[ -d "${pkgdir}/usr/share/licenses/strata-optmus" && ! -e "${pkgdir}/usr/share/licenses/${pkgname}" ]]; then
+    install -d "${pkgdir}/usr/share/licenses/${pkgname}"
+    cp -a "${pkgdir}/usr/share/licenses/strata-optmus/." "${pkgdir}/usr/share/licenses/${pkgname}/"
+  fi
+}

@@ -1,0 +1,62 @@
+# Fish completion for strata-optmus (P100 Strata Optmus X)
+
+complete -c strata-optmus -f
+
+complete -c strata-optmus -n __fish_use_subcommand -a setup -d 'Validate environment and optionally initialize XDG config'
+complete -c strata-optmus -n __fish_use_subcommand -a launch -d 'Launch managed engine or OpenAI-compatible server'
+complete -c strata-optmus -n __fish_use_subcommand -a stop -d 'Stop verified managed instance'
+complete -c strata-optmus -n __fish_use_subcommand -a status -d 'Show instance state, PID, GPU, port, and memory'
+complete -c strata-optmus -n __fish_use_subcommand -a doctor -d 'Diagnose dependencies, CUDA 12.x sm_60 toolkit, and ports'
+complete -c strata-optmus -n __fish_use_subcommand -a benchmark -d 'Run reproducible benchmarks'
+complete -c strata-optmus -n __fish_use_subcommand -a config -d 'View and manage XDG configuration'
+complete -c strata-optmus -n __fish_use_subcommand -a logs -d 'Read, follow, or clear managed instance logs'
+complete -c strata-optmus -n __fish_use_subcommand -a version -d 'Show version, commit, geometry, and backend'
+complete -c strata-optmus -n __fish_use_subcommand -a completion -d 'Generate shell completions'
+complete -c strata-optmus -n __fish_use_subcommand -a help -d 'Show command help'
+
+complete -c strata-optmus -n '__fish_seen_subcommand_from config' -a 'show get set unset validate init keys path'
+complete -c strata-optmus -n '__fish_seen_subcommand_from completion' -a 'bash fish'
+complete -c strata-optmus -n '__fish_seen_subcommand_from help' -a 'setup launch stop status doctor benchmark config logs version completion'
+
+complete -c strata-optmus -n '__fish_seen_subcommand_from setup' -l write-config -d 'Create default config.toml'
+complete -c strata-optmus -n '__fish_seen_subcommand_from setup config' -l force -d 'Overwrite existing config.toml'
+
+complete -c strata-optmus -n '__fish_seen_subcommand_from launch benchmark' -l kernel -xa 'default xmad hfma2' -d 'STRATA_IQ_SM60_IMPL mode'
+complete -c strata-optmus -n '__fish_seen_subcommand_from launch' -l profile -xa 'p100-conservative stock p100-xmad p100-hfma2' -d 'Preset profile'
+complete -c strata-optmus -n '__fish_seen_subcommand_from launch' -l mode -xa 'server engine nemochonk' -d 'Launch mode'
+complete -c strata-optmus -n '__fish_seen_subcommand_from launch' -l kv -xa 'int8 q4_0 fp16 k8v4 fp8' -d 'KV cache quantization'
+complete -c strata-optmus -n '__fish_seen_subcommand_from launch' -l smem-grid -xa '0 1 2 3' -d 'STRATA_IQ_SM60_SMEM_GRID'
+complete -c strata-optmus -n '__fish_seen_subcommand_from launch' -l smem-signs -xa '0 1 2 3' -d 'STRATA_IQ_SM60_SMEM_SIGNS'
+complete -c strata-optmus -n '__fish_seen_subcommand_from launch' -l nvfp4-sm60 -xa 'off 1 gu down dequant' -d 'STRATA_NVFP4_SM60'
+complete -c strata-optmus -n '__fish_seen_subcommand_from launch' -l prefill-fast -d 'STRATA_P100_PREFILL_FAST=1'
+complete -c strata-optmus -n '__fish_seen_subcommand_from launch' -l half2-prefill -d 'STRATA_PF_H2_SM60=1'
+complete -c strata-optmus -n '__fish_seen_subcommand_from launch' -l gr-q8 -d 'STRATA_GR_Q8_SM60=12'
+complete -c strata-optmus -n '__fish_seen_subcommand_from launch' -l attn-hfma2 -d 'STRATA_ATTN_SM60_HFMA2=1'
+complete -c strata-optmus -n '__fish_seen_subcommand_from launch' -l scores-hfma2 -d 'STRATA_SCORES_DX_HFMA2=1'
+complete -c strata-optmus -n '__fish_seen_subcommand_from launch' -l q8-hfma2 -d 'STRATA_Q8_SM60_HFMA2=1'
+complete -c strata-optmus -n '__fish_seen_subcommand_from launch' -l mtp-hc-q8 -d 'STRATA_MTP_HC_Q8=1'
+complete -c strata-optmus -n '__fish_seen_subcommand_from launch' -l mtp-penalty -d 'STRATA_MTP_PENALTY=1'
+complete -c strata-optmus -n '__fish_seen_subcommand_from launch' -l kv-grow -d 'Elastic KV cache'
+complete -c strata-optmus -n '__fish_seen_subcommand_from launch' -l foreground -d 'Run attached in foreground'
+complete -c strata-optmus -n '__fish_seen_subcommand_from launch' -l model -r -d 'Model GGUF shard or directory'
+complete -c strata-optmus -n '__fish_seen_subcommand_from launch' -l port -r -d 'Server port (default 8096)'
+complete -c strata-optmus -n '__fish_seen_subcommand_from launch' -l host -r -d 'Server bind address (default 127.0.0.1)'
+complete -c strata-optmus -n '__fish_seen_subcommand_from launch' -l context -r -d 'Context size'
+
+complete -c strata-optmus -n '__fish_seen_subcommand_from stop' -l timeout -r -d 'Seconds to wait after SIGTERM'
+complete -c strata-optmus -n '__fish_seen_subcommand_from stop' -l force -d 'Send SIGKILL after timeout'
+
+complete -c strata-optmus -n '__fish_seen_subcommand_from benchmark' -l suite -xa 'cpu engine nemochonk' -d 'Benchmark suite'
+complete -c strata-optmus -n '__fish_seen_subcommand_from benchmark' -l pp -r -d 'Prefill lengths CSV'
+complete -c strata-optmus -n '__fish_seen_subcommand_from benchmark' -l tg -r -d 'Decode tokens'
+complete -c strata-optmus -n '__fish_seen_subcommand_from benchmark' -l repeats -r -d 'Repeats'
+complete -c strata-optmus -n '__fish_seen_subcommand_from benchmark' -l save -r -d 'Save JSON report'
+
+complete -c strata-optmus -n '__fish_seen_subcommand_from logs' -s n -l lines -r -d 'Trailing lines'
+complete -c strata-optmus -n '__fish_seen_subcommand_from logs' -s f -l follow -d 'Follow log output'
+complete -c strata-optmus -n '__fish_seen_subcommand_from logs' -l path -d 'Print log path'
+complete -c strata-optmus -n '__fish_seen_subcommand_from logs' -l clear -d 'Truncate log file'
+
+complete -c strata-optmus -n '__fish_seen_subcommand_from setup launch stop status doctor benchmark config version' -l json -d 'JSON output'
+complete -c strata-optmus -n '__fish_seen_subcommand_from setup launch stop benchmark config logs' -l dry-run -d 'Preview without side effects'
+complete -c strata-optmus -s h -l help -d 'Show help'
