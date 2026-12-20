@@ -9,7 +9,7 @@
 
 - Repositório local: `/home/wesio/src/p100-research/p100-strata-optmus-X`, branch `main`. Remoto: `wesiofilhoIF/p100-strata-optmus-X`.
 - **Commit inicial:** `8678e400497f4171b039697160bafc6c49736f00` (= `origin/main`, árvore limpa no início, baseline `ctest -R optmus` 4/4).
-- **Commits locais desta execução (8, todos locais, nada pushed):**
+- **Commits locais desta execução (10, todos locais, nada pushed):**
 
 | Commit | Mensagem | Etapa |
 |---|---|---|
@@ -21,9 +21,10 @@
 | `e5af76c` | fix(security): harden sensitive XDG files and keep the API key out of argv | 7 |
 | `1c47c5d` | fix(arch): fail early without gcc14 for the CUDA build and fix the cuda optdepend | 7 |
 | `8723b5e` | docs(cli): document benchmark/launch semantics, security model and sanitizer preset | 2,3,4,7 |
+| `19fdaf6` | docs: consolidate reviews and execution handoff | 12 |
+| `0873c76` | ci(sm60): compile the full CUDA 12.8 engine without the -devel container; add sanitizer and docs jobs | 6 |
 
-- **Não commitado no momento desta escrita:** `.github/workflows/optmus-ci.yml` (reescrito), `.github/scripts/cuda12_sm60_compile.sh` (novo)
-  e este handoff. Rode `git status` para ver; se ainda aparecerem, revise e commite (`ci(sm60): ...` e `docs: ...`).
+- Tudo está commitado, exceto atualizações posteriores a este arquivo (rode `git status`).
 - Para ver tudo: `git log --oneline 8678e40..HEAD` e `git diff 8678e40..HEAD --stat`.
 
 ## 2. ETAPA 1 — Revisões A e B confrontadas com o código
@@ -86,7 +87,7 @@ Implementado em `xdg_paths.cpp/.hpp`, `process_mgr.cpp`, `commands.cpp`, `engine
 Presets `p100-optmus-cpu-san` (configure/build/test): `-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer`, `RelWithDebInfo`, `ASAN_OPTIONS=detect_leaks=1:...`, `UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1`. Antes não havia **nenhuma** opção de sanitizer na árvore CMake e o preset CPU só compilava os 5 alvos `strata_optmus_*`: os outros ~256 testes registrados nunca tinham sido compilados, então "testes CPU passam" só dizia respeito aos testes do Optmus.
 
 ### 5.2 Resultado do ctest sanitizado completo (preset `p100-optmus-cpu-san`, GCC 16, 262 testes)
-Build: 615 passos, 0 erros de compilação (a única falha de link no meio foi por eu ter editado fontes durante a build; refeito). **Resultado: 245 Passed, 8 Skipped, 6 FAILED** (log: `/tmp/claude-1000/s/714267945932/scratchpad/san_ctest.log`, pode ser apagado por reboot; reexecute com `ctest --preset p100-optmus-cpu-san`).
+Build: 615 passos, 0 erros de compilação (a única falha de link no meio foi por eu ter editado fontes durante a build; refeito). **Resultado final: 262 testes = 246 Passed, 10 Skipped, 6 FAILED (942 s; ctest exit 8)** (log: `/tmp/claude-1000/s/714267945932/scratchpad/san_ctest.log`, pode ser apagado por reboot; reexecute com `ctest --preset p100-optmus-cpu-san`).
 Os 5 testes `strata_optmus_*` + `strata_optmus_security_test` **passam sob ASan+UBSan**; os 141 checks do `strata_optmus_cli_test` também.
 
 **Falhas encontradas (ainda NÃO corrigidas, NÃO triadas a fundo). O item do roadmap "UBSan cleanup" NÃO está concluído.** Mapeamento por ordem do log, confirmar ao corrigir:
@@ -115,7 +116,7 @@ Varredura de `git grep` nos arquivos rastreados: **nenhuma string em formato de 
 
 ## 6. ETAPA 6 — CUDA / CMake / CI
 
-**Feito (não commitado ao escrever; ver git status):**
+**Feito (commit `0873c76`):**
 - `.github/workflows/optmus-ci.yml` reescrito: jobs `cli-and-tests` (CPU, `ctest --preset`), **`sanitizers-cli`** (CLI + testes Optmus sob ASan+UBSan, leve), **`docs`** (`tools/check --only docs`), **`cuda12-sm60-compile`** (manual), **`cpu-sanitizers-full`** (manual), `concurrency` com cancelamento.
 - Causa do falho antigo atacada: o job CUDA não usa mais `container:`. Libera disco (dotnet/android/ghc/CodeQL), faz `docker pull nvidia/cuda:12.8.1-devel-ubuntu24.04` (tag confirmada existente, 4,7 GB comprimida) e roda `docker run` executando `.github/scripts/cuda12_sm60_compile.sh`, com ccache em `actions/cache`.
 - O script usa o **preset real `p100-sm60`** (com `-DCMAKE_CUDA_COMPILER`/`CUDAToolkit_ROOT` sobrescrevendo o `/opt/cuda-12.8` do preset), compila `strata` + `strata-optmus` + `strata-gguf` (213 passos de ninja; `all` tem 1060), mais `strata_optmus_cli_test`, `ksigns_lut_sm60_test`, `h2_expert_layout_test`; **verifica com `cuobjdump --list-elf` que há imagem `sm_60` no binário**; roda `strata-optmus version --json` e o ctest host-only.
@@ -139,7 +140,7 @@ Rastreado: 9846 arquivos, **180,1 MB**; `.git` 58 MB (pack 55,96 MiB, ~23 commit
 
 ## 10. Testes executados (honestamente)
 - `ctest -R optmus` na árvore normal (`build/p100-optmus-cpu`): **5/5 passaram** após as ETAPAS 2–4 (antes do endurecimento de segurança). **A árvore normal NÃO foi reconstruída com o código de segurança**; execute `cmake --build --preset p100-optmus-cpu && ctest --preset p100-optmus-cpu` (agora são 6 testes `strata_optmus_*`).
-- Árvore sanitizada: os 6 `strata_optmus_*` **passaram** (cli 141 checks, e2e, benchmark, security, pkgbuild, parity). Suite completa sanitizada: 245 pass / 8 skip / 6 fail (ver 5.2).
+- Árvore sanitizada: os 6 `strata_optmus_*` **passaram** (cli 141 checks, e2e, benchmark, security, pkgbuild, parity). Suite completa sanitizada: 246 pass / 10 skip / 6 fail (ver 5.2).
 - `tools/check --only docs`: 7/7 (local e clone raso). `makepkg --printsrcinfo` == `.SRCINFO`; `namcap PKGBUILD` sem saída; `bash -n` em PKGBUILD/wrapper/completion/script de CI; YAML do workflow válido (PyYAML; sem `actionlint`/`shellcheck` no host).
 - **Não executado:** compilação CUDA sm_60, makepkg real, job de CI novo (nenhum), qualquer coisa em GPU, `py-tests` upstream completos (44 min).
 
