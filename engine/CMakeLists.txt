@@ -1224,3 +1224,5 @@ if(STRATA_BUILD_NEMOCHONK_P100)
   endif()
   add_subdirectory(src/nemochonk_p100 nemochonk_p100)
 endif()
+
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/strata_optmus.cmake)
