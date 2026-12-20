@@ -9,8 +9,8 @@ license=('MIT')
 depends=('gcc-libs' 'glibc')
 makedepends=('cmake' 'ninja' 'git' 'python')
 optdepends=(
-  'cuda: CUDA 12.x toolkit for building Tesla P100 (sm_60) engine kernels'
-  'gcc14: Host compiler recommended with CUDA 12.8 on Arch Linux'
+  'cuda: CUDA toolkit; the Tesla P100 (sm_60) engine needs a CUDA 12.x install under /opt/cuda-12.x (CUDA 13+ cannot target sm_60)'
+  'gcc14: Required as the host compiler for the CUDA 12.x engine build (nvcc 12.8 rejects GCC 15+)'
   'nvidia-utils: GPU detection and libcuda.so.1 runtime for NVIDIA cards'
   'python: OpenAI-compatible HTTP server wrapper (terminal/serve/server.py)'
   'python-jinja: Server chat template rendering'
@@ -79,6 +79,16 @@ build() {
     return 1
   fi
 
+  # nvcc 12.8 rejects host compilers newer than GCC 14, so the CUDA engine cannot be built without gcc14.
+  if [[ -n "$cuda_root" && ! ( -x /usr/bin/g++-14 && -x /usr/bin/gcc-14 ) ]]; then
+    if [[ "$cuda_mode" == "on" ]]; then
+      printf 'ERROR: STRATA_OPTMUS_CUDA=on needs /usr/bin/gcc-14 and /usr/bin/g++-14 (install gcc14): nvcc %s rejects the default host compiler.\n' "$cuda_root" >&2
+      return 1
+    fi
+    printf '==> WARNING: CUDA 12.x found at %s but gcc14 is missing; building the CPU-only CLI (install gcc14 and rebuild for the P100 engine)\n' "$cuda_root" >&2
+    cuda_root=""
+  fi
+
   if [[ -n "$cuda_root" ]]; then
     printf '==> Enabling CUDA 12.x sm_60 build using %s\n' "$cuda_root"
     export PATH="${cuda_root}/bin:${PATH}"
@@ -90,13 +100,11 @@ build() {
       -DCUDAToolkit_ROOT="${cuda_root}"
       -DCMAKE_CUDA_COMPILER="${cuda_root}/bin/nvcc"
     )
-    if [[ -x /usr/bin/g++-14 && -x /usr/bin/gcc-14 ]]; then
-      cmake_args+=(
-        -DCMAKE_C_COMPILER=/usr/bin/gcc-14
-        -DCMAKE_CXX_COMPILER=/usr/bin/g++-14
-        -DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-14
-      )
-    fi
+    cmake_args+=(
+      -DCMAKE_C_COMPILER=/usr/bin/gcc-14
+      -DCMAKE_CXX_COMPILER=/usr/bin/g++-14
+      -DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-14
+    )
     if [[ "${STRATA_BUILD_NEMOCHONK_P100:-OFF}" == "ON" ]]; then
       cmake_args+=(-DSTRATA_BUILD_NEMOCHONK_P100=ON)
     fi
