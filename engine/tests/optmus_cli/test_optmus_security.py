@@ -130,6 +130,29 @@ def main() -> int:
         check(KEY not in st.stdout, "status never prints the key")
         run(cli, ["stop", "--json"], env)
 
+        # 5b. a credential merely exported in the caller's shell is not persisted either: runconfig.json records the
+        #     STRATA_* switches the caller exported, and STRATA_API_KEY must not be one of them
+        INHERITED = "sk-inherited-from-shell-9876543210"
+        base_nokey = base[:base.index("--api-key")] + ["--allow-root"]
+        dump.unlink()
+        env_inh = {**env, "STRATA_API_KEY": INHERITED, "STRATA_FOO_TOKEN": INHERITED, "STRATA_IQ_SM60_IMPL": "hfma2"}
+        r = run(cli, [*base_nokey, "--json"], env_inh)
+        check(r.returncode == 0, f"launch with an inherited key rc 0 ({r.stderr} {r.stdout[:200]})")
+        for _ in range(50):
+            if dump.exists():
+                break
+            time.sleep(0.1)
+        check(dump.exists(), "server stub started (inherited env)")
+        rc_text = (app_state / "runconfig.json").read_text()
+        check(INHERITED not in rc_text, "runconfig.json does not persist an API key / token inherited from the shell")
+        check("STRATA_API_KEY" not in rc_text and "STRATA_FOO_TOKEN" not in rc_text,
+              "runconfig.json does not even name the inherited secret variables")
+        check("STRATA_IQ_SM60_IMPL" in rc_text, "ordinary STRATA_* switches are still recorded (no over-filtering)")
+        check(INHERITED not in r.stdout + r.stderr, "launch --json does not print the inherited key")
+        r = run(cli, [*base_nokey, "--dry-run", "--json"], env_inh)
+        check(INHERITED not in r.stdout + r.stderr, "dry-run does not print the inherited key")
+        run(cli, ["stop", "--json"], env)
+
         # 6. an old, world-readable log is tightened on the next launch, and a symlinked log is refused
         os.chmod(log, 0o644)
         dump.unlink()

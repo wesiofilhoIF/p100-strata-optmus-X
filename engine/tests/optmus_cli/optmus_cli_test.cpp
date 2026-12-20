@@ -276,6 +276,14 @@ void test_secure_file_helpers() {
     check(ensure_dir(root + "/a/b/c", err), "ensure_dir nested");
     check(mode_of(root + "/a") == 0700 && mode_of(root + "/a/b/c") == 0700, "ensure_dir creates 0700 even with umask 0");
 
+    // ... and also with a umask that strips the owner's own bits: the directory is still usable (0700), not mode 000
+    ::umask(0777);
+    check(ensure_dir(root + "/hostile/umask/dir", err), "ensure_dir under umask 0777");
+    ::umask(0);
+    check(mode_of(root + "/hostile") == 0700 && mode_of(root + "/hostile/umask/dir") == 0700,
+          "ensure_dir restores 0700 on directories it created under umask 0777");
+    check(write_file_atomic(root + "/hostile/umask/dir/x", "x", err), "a file can be written inside a directory made under umask 0777");
+
     // atomic write: exactly 0600 (umask 0 must not widen it), content intact, no temp left behind
     const std::string f = root + "/a/secret.toml";
     check(write_file_atomic(f, "api_key = \"k\"\n", err), "write_file_atomic");

@@ -111,7 +111,13 @@ bool ensure_dir(const std::string& dir_path, std::string& err) {
         if (cur == cur.parent_path()) break;
     }
     for (auto it = missing.rbegin(); it != missing.rend(); ++it) {
-        if (::mkdir(it->c_str(), 0700) != 0 && errno != EEXIST) {
+        if (::mkdir(it->c_str(), 0700) == 0) {
+            // An extreme umask (e.g. 0777) strips even the owner's bits from the mode above: restore 0700 on what we created.
+            if (::chmod(it->c_str(), 0700) != 0) {
+                err = "cannot set mode 0700 on '" + it->string() + "': " + std::strerror(errno);
+                return false;
+            }
+        } else if (errno != EEXIST) {
             err = "cannot create directory '" + it->string() + "': " + std::strerror(errno);
             return false;
         }
@@ -257,13 +263,27 @@ int open_private_append(const std::string& path, std::string& err) {
         return -1;
     }
     struct stat st {};
-    if (::fstat(fd, &st) == 0) {
-        if (!S_ISREG(st.st_mode)) {
-            err = "refusing to log into '" + path + "': not a regular file";
-            ::close(fd);
-            return -1;
-        }
-        if (st.st_uid == ::geteuid() && (st.st_mode & 077) != 0) (void)::fchmod(fd, 0600);
+    if (::fstat(fd, &st) != 0) {
+        err = "cannot stat '" + path + "': " + std::strerror(errno);
+        ::close(fd);
+        return -1;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        err = "refusing to log into '" + path + "': not a regular file";
+        ::close(fd);
+        return -1;
+    }
+    if (st.st_uid != ::geteuid()) {
+        err = "refusing to log into '" + path + "': it is owned by another user";
+        ::close(fd);
+        return -1;
+    }
+    // A log written by an older version may be 0644. If it cannot be tightened (a filesystem without permission bits),
+    // refuse rather than keep writing server output into a file other users can read.
+    if ((st.st_mode & 077) != 0 && ::fchmod(fd, 0600) != 0) {
+        err = "cannot restrict '" + path + "' to mode 0600: " + std::strerror(errno);
+        ::close(fd);
+        return -1;
     }
     return fd;
 }

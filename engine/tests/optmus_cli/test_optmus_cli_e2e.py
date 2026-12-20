@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -84,7 +85,13 @@ def main() -> int:
               "config unset resets to default")
 
         # 6. Missing engine binary -> exit code 3
-        rmiss = run(cli, ["launch", "--mode", "engine", "--dry-run", "--", "--tokens", "1,2"], env)
+        # The resolver also looks for a `strata` binary next to the CLI. A CUDA build tree has one, so run a copy of the CLI
+        # from an empty directory: the scenario is "no engine anywhere", whatever tree the test is run from.
+        isolated = tmp / "isolated-bin"
+        isolated.mkdir()
+        cli_alone = str(isolated / "strata-optmus")
+        shutil.copy2(cli, cli_alone)
+        rmiss = run(cli_alone, ["launch", "--mode", "engine", "--dry-run", "--", "--tokens", "1,2"], env)
         check(rmiss.returncode == 3, f"missing engine exits 3 (got {rmiss.returncode}: {rmiss.stderr})")
 
         # 7. Create deterministic stub engine executable

@@ -898,16 +898,6 @@ int cmd_config(int argc, char** argv, const XdgPaths& xdg) {
 }
 
 // The API key must never be echoed by the CLI itself (dry-run, --json, config show): mask secret-looking values.
-bool is_secret_name(const std::string& name) {
-    static const char* kWords[] = {"API_KEY", "APIKEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD"};
-    std::string up;
-    for (char c : name) up += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-    for (const char* w : kWords) {
-        if (up.find(w) != std::string::npos) return true;
-    }
-    return false;
-}
-
 std::vector<std::string> redact_argv(const std::vector<std::string>& argv) {
     std::vector<std::string> out = argv;
     for (size_t i = 0; i < out.size(); ++i) {

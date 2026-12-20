@@ -1,4 +1,6 @@
 #include "engine_resolver.hpp"
+
+#include <cctype>
 #include "bench.hpp"
 #include "config.hpp"
 #include "hardware.hpp"
@@ -152,6 +154,16 @@ bool validate_engine_token_args(const std::vector<std::string>& args, int64_t co
 }
 
 }  // namespace
+
+bool is_secret_name(const std::string& name) {
+    static const char* kWords[] = {"API_KEY", "APIKEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD"};
+    std::string up;
+    for (char c : name) up += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    for (const char* w : kWords) {
+        if (up.find(w) != std::string::npos) return true;
+    }
+    return false;
+}
 
 std::string get_self_exe_path() {
     char buf[4096];
@@ -334,7 +346,9 @@ bool build_launch_spec(const Config& base_cfg,
 
     // Preserve any existing STRATA_* vars from caller environment as baseline (explicit CLI flags win below).
     for (const auto& kv : caller_env) {
-        if (kv.first.rfind("STRATA_", 0) == 0 && kv.first.rfind("STRATA_OPTMUS_", 0) != 0) {
+        // A credential exported in the caller's shell (STRATA_API_KEY...) is not copied here: strata_env is written to
+        // runconfig.json. The server child inherits the caller's environment anyway, so its behaviour is unchanged.
+        if (kv.first.rfind("STRATA_", 0) == 0 && kv.first.rfind("STRATA_OPTMUS_", 0) != 0 && !is_secret_name(kv.first)) {
             strata_env[kv.first] = kv.second;
         }
     }

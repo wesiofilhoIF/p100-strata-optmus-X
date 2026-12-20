@@ -7,6 +7,11 @@
 namespace strata::optmus {
 
 std::string get_self_exe_path();
+
+// True for variable / option names that carry a credential (API_KEY, TOKEN, SECRET, PASSWORD...). Such values are masked
+// in dry-run/--json output and are never persisted into runconfig.json.
+bool is_secret_name(const std::string& name);
+
 ResolvedPaths resolve_paths(const Config& cfg,
                             const LaunchOverrides& overrides,
                             const EnvMap& caller_env,

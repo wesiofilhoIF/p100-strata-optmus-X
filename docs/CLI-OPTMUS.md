@@ -181,10 +181,19 @@ When running in `--mode server`:
   directory, for example a log directory on a larger disk, is accepted).
 - **API key**: `server.api_key` lives in `config.toml` (`0600`). When the server is launched the key is passed through the environment
   variable `STRATA_API_KEY` (which `server.py` reads), **not** on the command line, so it does not show up in `ps` for other users, and it
-  is **not** written to `runconfig.json`. `launch --dry-run`, `launch --json`, `config show` and `config show --json` print it as
+  is **not** written to `runconfig.json`; neither is a credential-looking variable (`*API_KEY*`, `*TOKEN*`, `*SECRET*`, `*PASSWORD*`)
+  that happens to be exported in your shell, although the server still inherits it as usual. `launch --dry-run`, `launch --json`, `config show` and `config show --json` print it as
   `<redacted>`; `config get server.api_key` prints it because you asked for it explicitly. Prefer
   `strata-optmus config set server.api_key ...` to `launch --api-key ...`, since the latter is visible in the process list of the CLI itself
   for the duration of the command.
+- **Log file**: opened `O_NOFOLLOW`; an older world-readable log of yours is tightened to `0600`. The launch is refused if the log belongs to
+  another user or cannot be restricted (a filesystem without permission bits), rather than writing server output into a readable file.
+- **Deliberate limits** (they can surprise): (1) a `config.toml` that is a symlink, for example into a dotfiles repository, can be read but
+  `config set` refuses to write it (it would replace the link): point `XDG_CONFIG_HOME` at the real location or edit the target; (2) running
+  under `sudo` against a directory owned by another user is refused; (3) the checks on a path are not atomic with the later write, so a
+  process **running as the same user** that swaps a parent directory for a symlink in that window can redirect a write. That is not a
+  boundary (the same user can already read the key), and another user cannot do it because the directories are `0700` and owned by you;
+  (4) on a filesystem that rejects `chmod` (some FAT/exFAT/network mounts) managed files cannot be created and the command fails with an error.
 - **Processes**: see [Process Safety](#process-safety). The listening address defaults to `127.0.0.1`.
 - Covered by `strata_optmus_security_test` and the C++ checks in `strata_optmus_cli_test`; both also run under ASan/UBSan
   (`p100-optmus-cpu-san`).
