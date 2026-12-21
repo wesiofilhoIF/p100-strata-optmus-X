@@ -123,6 +123,17 @@ def main() -> int:
         r = run(cli, [*base, "--tokens", "1,2,3", "--dry-run", "--", "--vram-reserve-mib", "7"], env)
         a = json.loads(r.stdout)["cases"][0]["argv"]
         check(a.count("--vram-reserve-mib") == 1 and flag(a, "--vram-reserve-mib") == "7", "an explicit flag replaces the config value (no duplicate)")
+        # NEW-05: effective_config follows the user's override; `--flag=value` is an override too; unused flags are null
+        check(json.loads(r.stdout)["effective_config"]["vram_reserve_mib"] == 7, "effective_config reports the overridden value")
+        r = run(cli, [*base, "--tokens", "1,2,3", "--dry-run", "--", "--vram-reserve-mib=9"], env)
+        j = json.loads(r.stdout)
+        a = j["cases"][0]["argv"]
+        check("--vram-reserve-mib" not in a and a.count("--vram-reserve-mib=9") == 1, f"--flag=value replaces the config flag ({a})")
+        check(j["effective_config"]["vram_reserve_mib"] == 9, "effective_config reports --flag=value")
+        r = run(cli, [*base, "--suite", "nemochonk", "--dry-run"], env)
+        eff = json.loads(r.stdout)["effective_config"]
+        check("expert_cache" not in eff and "vram_reserve_mib" not in eff and eff["gpu"] == "1" and eff["vram_reserve_gb"] is not None,
+              f"nemochonk effective_config only lists what that suite receives ({eff})")
         for k in ("hardware.vram_reserve_mib", "hardware.ram_keep_gib", "hardware.resident_budget_gib", "hardware.expert_cache", "hardware.gpu"):
             run(cli, ["config", "unset", k], env)
 

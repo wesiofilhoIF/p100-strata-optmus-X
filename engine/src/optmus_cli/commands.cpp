@@ -1533,7 +1533,13 @@ int cmd_benchmark(int argc, char** argv, const XdgPaths& xdg, const EnvMap& env)
     }
 
     // Effective runtime configuration, identical to what `launch` hands the engine (hardware.* from config.toml).
-    auto has_flag = [&](const char* f) { return std::find(extra.begin(), extra.end(), std::string(f)) != extra.end(); };
+    // (both `--flag value` and `--flag=value` count as the user's own setting, NEW-05)
+    auto has_flag = [&](const char* f) {
+        const std::string name(f), eq = name + "=";
+        for (const auto& x : extra)
+            if (x == name || x.compare(0, eq.size(), eq) == 0) return true;
+        return false;
+    };
     std::vector<std::string> cfg_engine_args;   // flags derived from config.toml; an explicit flag after '--' replaces them
     std::vector<std::string> cfg_nemo_args;
     if (!cfg.hardware.gpu.empty() && !has_flag("--gpu")) { cfg_engine_args.push_back("--gpu"); cfg_engine_args.push_back(cfg.hardware.gpu); }
@@ -1822,11 +1828,43 @@ int cmd_benchmark(int argc, char** argv, const XdgPaths& xdg, const EnvMap& env)
         JsonBuilder ec;
         ec.begin_object();
         ec.field_str("config_file", existed ? xdg.config_file : "");
-        ec.field_str("gpu", cfg.hardware.gpu);
-        ec.field_int("vram_reserve_mib", cfg.hardware.vram_reserve_mib);
-        ec.field_double("ram_keep_gib", cfg.hardware.ram_keep_gib, 2);
-        ec.field_double("resident_budget_gib", cfg.hardware.resident_budget_gib, 2);
-        ec.field_str("expert_cache", cfg.hardware.expert_cache);
+        // Read back from the argv the engine really gets (config values AND user overrides after '--'); a flag that suite
+        // does not pass is null, never the config value it did not receive.
+        const std::vector<std::string> no_argv;
+        const std::vector<std::string>& fin = cases.empty() ? no_argv : cases.front().argv;
+        auto argval = [&](const char* f, std::string& v) {
+            const std::string name(f), eq = name + "=";
+            bool found = false;
+            for (size_t i = 0; i < fin.size(); ++i) {   // the last occurrence wins, as in the engines' parsers
+                if (fin[i] == name && i + 1 < fin.size()) { v = fin[i + 1]; found = true; }
+                else if (fin[i].compare(0, eq.size(), eq) == 0) { v = fin[i].substr(eq.size()); found = true; }
+            }
+            return found;
+        };
+        auto emit_str = [&](const char* key, const char* flagname) {
+            std::string v;
+            if (argval(flagname, v)) ec.field_str(key, v); else ec.field_null(key);
+        };
+        auto emit_num = [&](const char* key, const char* flagname, bool integer) {
+            std::string v;
+            char* endp = nullptr;
+            const double d = argval(flagname, v) ? std::strtod(v.c_str(), &endp) : 0.0;
+            if (!v.empty() && endp && *endp == '\0' && std::isfinite(d)) {
+                if (integer) ec.field_int(key, static_cast<int64_t>(d)); else ec.field_double(key, d, 2);
+            } else {
+                ec.field_null(key);
+            }
+        };
+        if (suite == "nemochonk") {
+            emit_str("gpu", "--gpu-ids");
+            emit_num("vram_reserve_gb", "--vram-reserve-gb", false);
+        } else {
+            emit_str("gpu", "--gpu");
+            emit_num("vram_reserve_mib", "--vram-reserve-mib", true);
+            emit_num("ram_keep_gib", "--ram-keep-gib", false);
+            emit_num("resident_budget_gib", "--resident-budget-gib", false);
+            emit_str("expert_cache", "--expert-cache");
+        }
         ec.field_str("binary", suite == "nemochonk" ? nemo_exe : (suite == "engine" ? paths.engine_bin : cpu_bench_bin));
         ec.end_object();
         jb.field_raw("effective_config", ec.str());
