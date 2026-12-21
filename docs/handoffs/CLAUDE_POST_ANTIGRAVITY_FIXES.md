@@ -1,6 +1,6 @@
 # Correção dos 11 achados do Antigravity (AUD-01 … AUD-11)
 
-Base: `cab1eab` (auditoria do Antigravity sobre `4fd725c`). Trabalho local, **nada foi enviado ao remoto**.
+Base: `cab1eab` (auditoria do Antigravity sobre `4fd725c`). Os 13 commits das AUD-01…11 foram enviados: `origin/main` = `85ec497` e o CI `optmus-ci` (run `50793012890`) passou nos 3 jobs automáticos (os 2 manuais ficaram `skipped`). A re-auditoria `ANTIGRAVITY_REAUDIT_85EC497.md` gerou os achados NEW-01…10, tratados na seção final; esses commits ainda estão **só locais**.
 Host sem GPU NVIDIA: nenhuma afirmação de desempenho ou de execução CUDA/P100. Esta página é atualizada a cada etapa.
 
 Legenda: **CORRIGIDO** = mudança + teste de regressão que falha no código antigo (teste de mutação feito); **PENDENTE** = ainda não tratado.
@@ -118,11 +118,31 @@ Testes de mutação (o teste novo falha no código antigo): AUD-02/08, 04, 05, 0
 - **Não executado:** `makepkg -si` / `pacman -U` (proibido), workflow remoto `cuda12-sm60-compile` e `cpu-sanitizers-full` (custo; sem autorização), build do pacote com CUDA (só instalação simulada de uma árvore existente).
 - **Decisão do dono:** procedência e redistribuição dos notices (AUD-10); tamanho dos arquivos grandes do repositório (`docs/bench-results`, `pagoda-preview.webp`); exigência de `gcc14` para quem só quer o CLI CPU.
 - **Delegação:** o Codex foi usado na fase anterior (revisão); nesta fase não houve delegação (o MCP do OpenCode falha com ENOENT e o OMP não foi acionado), todo o código foi escrito e revisado diretamente.
-- **Push:** nada foi enviado; os commits desta fase estão só locais (`d1ddad4` … `ecbb15c` + este do handoff).
+- **Push:** as AUD-01…11 foram enviadas em `85ec497` (autorizado pelo dono). Os commits da seção NEW-01…10 estão só locais.
 
 ## Próximos passos (estado ao fim da sessão)
-1. **Push pendente de autorização do dono:** 12 commits locais sobre `cab1eab` (`d1ddad4` … `cd3f6f6` + este). `origin/main` ainda está em `cab1eab`. Nada foi enviado, nenhum workflow remoto disparado.
-2. Depois do push: conferir o CI `optmus-ci` (`cli-and-tests`, `sanitizers-cli`, `docs`).
+1. **Push (AUD-01…11) já feito** (`85ec497`, CI verde). **Push dos commits NEW-01…10 pendente de autorização do dono.**
+2. Depois do próximo push: conferir o CI `optmus-ci` (`cli-and-tests`, `sanitizers-cli`, `docs`).
 3. Com P100 física: rodar a matriz de paridade (AUD-02), `benchmark` com flags de memória (AUD-07) e comparar o prefill sem MXFP8 (AUD-11).
 4. Decidir os itens do dono: procedência dos notices (AUD-10), arquivos grandes do repositório, `gcc14` como makedepend.
 5. Reproduzir localmente: `cd engine && ctest --test-dir build/p100-optmus-cpu -R optmus`; CUDA sem GPU: `CUDA_ROOT=/opt/cuda-12.8 JOBS=6 .github/scripts/cuda12_sm60_compile.sh`.
+
+## Re-auditoria do Antigravity (`85ec497`): NEW-01 … NEW-10
+Fonte: `docs/handoffs/ANTIGRAVITY_REAUDIT_85EC497.md` (commit `2121f6f`). Cada achado foi conferido no código antes de mexer. Testes novos falham no código antigo onde indicado (mutação feita só para NEW-01/03/04).
+
+| ID | Estado | Commit | O que mudou |
+|---|---|---|---|
+| NEW-01 | CORRIGIDO | parity | `--logits-format q36` não envia mais `--deterministic`/`--stats` (rejeitados por `q36_engine.cu` fora de `--serve`); o stub de teste agora rejeita as duas flags como o parser real; relatório avisa que `--dump-full-logits` pula o MTP. |
+| NEW-02 | CORRIGIDO (sem teste direto) | process | pipe `O_CLOEXEC` de sincronização: o pai só sinaliza `-pid` depois que o filho executou `setsid()`; filho abandonado leva SIGKILL (não mais SIGTERM + `waitpid` sem limite). A janela da corrida não é reproduzível de forma determinística; validado pela suíte de processos e ASan. |
+| NEW-03 | CORRIGIDO | parity | cobertura de 1 janela (`STRATA_DUMP_FIRST_LOGITS`) vira limitação explícita no JSON/Markdown e `logits_kinds_observed` lista o formato realmente lido. |
+| NEW-04 | CORRIGIDO | parity | `--require-logits` sem `--dump-logits` é erro de uso (exit 2); baseline sem logits exigidos deixa de ser referência e os candidatos viram SKIP. |
+| NEW-05 | CORRIGIDO | benchmark | `has_flag` aceita `--flag=valor`; `effective_config` é lido do argv realmente passado (override vence) e campos que a suíte não recebe são `null` (nemochonk lista `gpu`/`vram_reserve_gb`). |
+| NEW-06 | CORRIGIDO | process | `load_instance_state` usa `lstat` + `O_NOFOLLOW`/`fstat`/dono; symlink (válido ou quebrado) → erro, `stop`/`launch` saem com 4 e o link é mantido. |
+| NEW-07 | CORRIGIDO | bench | parser `strata-q36` aceita as duas formas reais (com e sem taxa do prompt; MTP), vale a última linha válida, números estritos; o trailer TTFT exige `)`. |
+| NEW-08 | CORRIGIDO (parcial por leitura) | process | `stop` sempre toma o lock; `stop --dry-run` repete a recusa do modo real; PID reutilizado não bloqueia relançamento via `group_alive`; limpeza do foreground sob lock e só se o estado ainda for deste processo. |
+| NEW-09 | CORRIGIDO | packaging | wrapper anexa (não antepõe) os diretórios CUDA, mantendo o `LD_LIBRARY_PATH` do usuário primeiro; `LC_ALL=C ldd`; README/PKGBUILD dizem que `gcc14` vem do AUR/chaotic-aur. Teste comportamental achou e corrigiu um bug antigo: com `pipefail`, `ldd` falhando num executável não dinâmico encerrava o wrapper em silêncio (`|| true`). |
+| NEW-10 | CORRIGIDO | este arquivo | status de push/CI atualizado. |
+| AUD-10 (extra) | PARCIAL → instalado | packaging | `engine/third_party/strata-ggml/LICENSE` passa a ser instalado como `GGML-MIT.txt`; procedência dos notices herdados continua decisão do dono. |
+
+Validação local: `ctest -R optmus` 8/8 na árvore CPU e 8/8 sob ASan+UBSan; `strata_optmus_cli_test` 202 checks, 0 falhas. Não reexecutei o build CUDA nem a suíte completa de 264 testes (nenhuma mudança toca o motor CUDA). Sem P100: nada aqui afirma desempenho ou paridade numérica.
+
