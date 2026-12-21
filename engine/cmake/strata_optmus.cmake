@@ -147,14 +147,28 @@ if(STRATA_BUILD_OPTMUS_CLI)
     endif()
   endforeach()
 
-  # License & notices
-  foreach(_lic LICENSE notices/P100-STRATA-SPECIAL-KERNELS.txt notices/QR0N-P100-STRATA.txt)
+  # License & notices: every third-party notice the repository carries ships with the package, plus the licence of the bundled zstd
+  # decoder (BSD-3-Clause, built into libstrata_zstd_dec.a).  Redistribution of such code requires its notice to travel with it, so none
+  # of them is optional.  The original texts are installed unchanged.
+  set(_optmus_lic_dir "${CMAKE_INSTALL_DATADIR}/licenses/strata-optmus")
+  foreach(_lic LICENSE
+               notices/P100-STRATA-SPECIAL-KERNELS.txt
+               notices/QR0N-P100-STRATA.txt
+               notices/DFLASH2-TJM8874-MIT.txt
+               notices/INKLING-2-MINI-DFLASH2-APACHE-2.0.txt
+               notices/QWEN4-35B-A3B-APACHE-2.0.txt)
     if(EXISTS "${_optmus_repo_root}/${_lic}")
-      install(FILES "${_optmus_repo_root}/${_lic}"
-        DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/strata-optmus"
-        COMPONENT optmus)
+      install(FILES "${_optmus_repo_root}/${_lic}" DESTINATION "${_optmus_lic_dir}" COMPONENT optmus)
+    else()
+      message(WARNING "strata-optmus: licence/notice file ${_lic} is missing from the source tree; the package would not carry it")
     endif()
   endforeach()
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/zstd-dec/LICENSE")
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/third_party/zstd-dec/LICENSE"
+      DESTINATION "${_optmus_lic_dir}" RENAME "ZSTD-DEC-BSD-3-CLAUSE.txt" COMPONENT optmus)
+  else()
+    message(WARNING "strata-optmus: engine/third_party/zstd-dec/LICENSE is missing; the bundled zstd decoder would ship without its licence")
+  endif()
 
   # Tests (100% offline & deterministic)
   if(STRATA_BUILD_TESTS)

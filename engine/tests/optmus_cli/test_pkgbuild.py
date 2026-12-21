@@ -45,6 +45,13 @@ def main() -> int:
         r_si = subprocess.run(["makepkg", "--printsrcinfo", "-p", str(pkgbuild.resolve())], text=True, capture_output=True, cwd=str(pkgbuild.parent))
         check(r_si.returncode == 0 and r_si.stdout == srcinfo, ".SRCINFO is in sync with the PKGBUILD (makepkg --printsrcinfo)")
 
+    # AUD-10: every notice in notices/ and the bundled zstd licence must be installed
+    cm = (repo / "engine" / "cmake" / "strata_optmus.cmake").read_text(encoding="utf-8")
+    for n in sorted((repo / "notices").glob("*.txt")):
+        check(f"notices/{n.name}" in cm, f"cmake installs notices/{n.name}")
+    check("third_party/zstd-dec/LICENSE" in cm and "ZSTD-DEC-BSD-3-CLAUSE.txt" in cm, "cmake installs the zstd-dec licence")
+    check((repo / "engine" / "third_party" / "zstd-dec" / "LICENSE").is_file(), "zstd-dec LICENSE exists")
+
     # Syntax checks
     r_pb = subprocess.run(["bash", "-n", str(pkgbuild)], text=True, capture_output=True)
     check(r_pb.returncode == 0, f"bash -n PKGBUILD failed: {r_pb.stderr}")
