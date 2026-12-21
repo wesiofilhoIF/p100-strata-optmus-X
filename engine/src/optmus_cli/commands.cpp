@@ -1457,7 +1457,22 @@ int cmd_benchmark(int argc, char** argv, const XdgPaths& xdg, const EnvMap& env)
     Config cfg;
     bool existed = false;
     std::string cfg_err;
-    load_config_file(xdg.config_file, cfg, existed, cfg_err);
+    if (!load_config_file(xdg.config_file, cfg, existed, cfg_err)) {
+        // A broken config.toml used to be ignored silently and the benchmark ran on defaults: results would then not
+        // match what `launch` runs. Fail like launch/config do (exit 2) and say where.
+        if (as_json) {
+            JsonBuilder jb;
+            jb.begin_object();
+            jb.field_bool("ok", false);
+            jb.field_str("error", cfg_err);
+            jb.field_str("config_file", xdg.config_file);
+            jb.end_object();
+            std::printf("%s\n", jb.str().c_str());
+        } else {
+            std::fprintf(stderr, "error: %s: %s\n", xdg.config_file.c_str(), cfg_err.c_str());
+        }
+        return rc_of(ExitCode::InvalidUsage);
+    }
 
     std::vector<int64_t> explicit_tokens;
     std::string tokens_err;
@@ -1495,7 +1510,14 @@ int cmd_benchmark(int argc, char** argv, const XdgPaths& xdg, const EnvMap& env)
     }
     if (suite != "cpu" && !model.empty() && !dry_run) {
         std::error_code ec;
-        if (!std::filesystem::is_regular_file(model, ec)) return bad("model '" + model + "' is not a readable file");
+        if (suite == "nemochonk") {
+            // strata-nemochonk-p100 takes a Safetensors directory, a GGUF directory or a GGUF shard
+            if (!std::filesystem::is_directory(model, ec) && !std::filesystem::is_regular_file(model, ec)) {
+                return bad("model '" + model + "' is neither a readable file nor a directory");
+            }
+        } else if (!std::filesystem::is_regular_file(model, ec)) {
+            return bad("model '" + model + "' is not a readable file");
+        }
     }
     if (suite == "cpu") {
         if (cpu_bench_bin.empty()) {
@@ -1507,9 +1529,24 @@ int cmd_benchmark(int argc, char** argv, const XdgPaths& xdg, const EnvMap& env)
         }
     }
 
+    // Effective runtime configuration, identical to what `launch` hands the engine (hardware.* from config.toml).
+    auto has_flag = [&](const char* f) { return std::find(extra.begin(), extra.end(), std::string(f)) != extra.end(); };
+    std::vector<std::string> cfg_engine_args;   // flags derived from config.toml; an explicit flag after '--' replaces them
+    std::vector<std::string> cfg_nemo_args;
+    if (!cfg.hardware.gpu.empty() && !has_flag("--gpu")) { cfg_engine_args.push_back("--gpu"); cfg_engine_args.push_back(cfg.hardware.gpu); }
+    if (!has_flag("--vram-reserve-mib")) { cfg_engine_args.push_back("--vram-reserve-mib"); cfg_engine_args.push_back(std::to_string(cfg.hardware.vram_reserve_mib)); }
+    if (cfg.hardware.ram_keep_gib > 0.0 && !has_flag("--ram-keep-gib")) { cfg_engine_args.push_back("--ram-keep-gib"); cfg_engine_args.push_back(format_gib(cfg.hardware.ram_keep_gib)); }
+    if (cfg.hardware.resident_budget_gib > 0.0 && !has_flag("--resident-budget-gib")) { cfg_engine_args.push_back("--resident-budget-gib"); cfg_engine_args.push_back(format_gib(cfg.hardware.resident_budget_gib)); }
+    if (!has_flag("--expert-cache")) { cfg_engine_args.push_back("--expert-cache"); cfg_engine_args.push_back(cfg.hardware.expert_cache); }
+    if (!cfg.hardware.gpu.empty() && !has_flag("--gpu-ids")) { cfg_nemo_args.push_back("--gpu-ids"); cfg_nemo_args.push_back(cfg.hardware.gpu); }
+    if (!has_flag("--vram-reserve-gb")) { cfg_nemo_args.push_back("--vram-reserve-gb"); cfg_nemo_args.push_back(format_gib(static_cast<double>(cfg.hardware.vram_reserve_mib) / 1024.0)); }
+
     // ---- Plan -----------------------------------------------------------------------------------------------
+    std::string nemo_exe;
     const std::string engine_exe = !paths.engine_bin.empty() ? paths.engine_bin : "strata-optmus-engine";
     std::vector<BenchCase> cases;
+    const std::string run_tag = std::to_string(static_cast<long long>(::getpid())) + "-" +
+                                std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
     if (suite == "engine") {
         for (int p : pp_list) {
             BenchCase c;
@@ -1528,7 +1565,9 @@ int cmd_benchmark(int argc, char** argv, const XdgPaths& xdg, const EnvMap& env)
                 c.argv.push_back("--tokens");
                 c.argv.push_back(csv);
             } else {
-                c.tokens_file = xdg.bench_dir + "/prompts/" + (explicit_prompt ? "explicit" : "synthetic-pp" + std::to_string(p)) + ".tokens";
+                // unique per process and per case: two benchmarks in parallel (or a leftover file) never collide
+                c.tokens_file = xdg.bench_dir + "/prompts/" + (explicit_prompt ? "explicit" : "synthetic-pp" + std::to_string(p)) + "-" +
+                                run_tag + ".tokens";
                 c.argv.push_back("--tokens-file");
                 c.argv.push_back(c.tokens_file);
             }
@@ -1537,6 +1576,7 @@ int cmd_benchmark(int argc, char** argv, const XdgPaths& xdg, const EnvMap& env)
             c.argv.push_back("--kv"); c.argv.push_back(kv);
             c.argv.push_back("--greedy");
             c.argv.push_back("--stats");
+            for (const auto& x : cfg_engine_args) c.argv.push_back(x);
             for (const auto& x : extra) c.argv.push_back(x);
             cases.push_back(std::move(c));
         }
@@ -1544,12 +1584,15 @@ int cmd_benchmark(int argc, char** argv, const XdgPaths& xdg, const EnvMap& env)
         BenchCase c;
         c.pp = 0;
         c.prompt_source = "engine-internal";
-        const std::string bin = paths.nemochonk_bin.empty() ? "strata-nemochonk-p100" : paths.nemochonk_bin;
+        // --engine-bin names the binary this suite runs (it used to be ignored here)
+        nemo_exe = !engine_bin_override.empty() ? engine_bin_override : paths.nemochonk_bin;
+        const std::string bin = nemo_exe.empty() ? "strata-nemochonk-p100" : nemo_exe;
         std::string csv;
         for (size_t i = 0; i < pp_list.size(); ++i) csv += (i ? "," : "") + std::to_string(pp_list[i]);
         c.argv = {bin, "--bench", "--pp", csv, "--tg", std::to_string(tg), "--repeats", std::to_string(repeats),
                   "--ctx", std::to_string(context)};
         if (!model.empty()) { c.argv.push_back("--model"); c.argv.push_back(model); }
+        for (const auto& x : cfg_nemo_args) c.argv.push_back(x);
         for (const auto& x : extra) c.argv.push_back(x);
         cases.push_back(std::move(c));
     } else {
@@ -1581,12 +1624,25 @@ int cmd_benchmark(int argc, char** argv, const XdgPaths& xdg, const EnvMap& env)
             finish_with("hardware_unavailable",
                         "no active NVIDIA GPU detected; refusing to fabricate benchmark numbers (validate on Tesla P100; --allow-no-gpu runs the engine anyway and records gpu_available=false)",
                         ExitCode::HardwareUnavailable);
-        } else if ((suite == "engine" && paths.engine_bin.empty()) || (nemo && paths.nemochonk_bin.empty())) {
+        } else if ((suite == "engine" && paths.engine_bin.empty()) || (nemo && nemo_exe.empty())) {
             finish_with("missing_dependency", "required engine binary is not installed", ExitCode::MissingDependency);
+        } else if (suite == "engine" && !is_executable_file(paths.engine_bin)) {
+            finish_with("missing_dependency", "engine binary '" + paths.engine_bin + "' is not an executable file", ExitCode::MissingDependency);
+        } else if (nemo && !is_executable_file(nemo_exe)) {
+            finish_with("missing_dependency", "nemochonk binary '" + nemo_exe + "' is not an executable file", ExitCode::MissingDependency);
         } else if (suite == "cpu" && !is_executable_file(cpu_bench_bin)) {
             finish_with("missing_dependency", "'" + cpu_bench_bin + "' is not an executable file", ExitCode::MissingDependency);
         }
     }
+
+    struct TokenFileCleanup {
+        std::vector<BenchCase>* cases;
+        ~TokenFileCleanup() {
+            for (auto& c : *cases) {
+                if (!c.tokens_file.empty()) { std::error_code ec; std::filesystem::remove(c.tokens_file, ec); }
+            }
+        }
+    } token_file_cleanup{&cases};   // per-run prompt files do not outlive the benchmark, on any exit path
 
     if (!dry_run && run_ok) {
         // Materialise long prompts as files (a single argv entry is capped near 128 KiB by the kernel).
@@ -1759,6 +1815,19 @@ int cmd_benchmark(int argc, char** argv, const XdgPaths& xdg, const EnvMap& env)
     jb.field_str("timestamp_utc", current_iso_utc());
     jb.field_str("commit", STRATA_OPTMUS_GIT_COMMIT);
     jb.field_str_array("warnings", warnings);
+    {   // what the engine was actually given from config.toml (same flags `launch` uses); no secrets are involved here
+        JsonBuilder ec;
+        ec.begin_object();
+        ec.field_str("config_file", existed ? xdg.config_file : "");
+        ec.field_str("gpu", cfg.hardware.gpu);
+        ec.field_int("vram_reserve_mib", cfg.hardware.vram_reserve_mib);
+        ec.field_double("ram_keep_gib", cfg.hardware.ram_keep_gib, 2);
+        ec.field_double("resident_budget_gib", cfg.hardware.resident_budget_gib, 2);
+        ec.field_str("expert_cache", cfg.hardware.expert_cache);
+        ec.field_str("binary", suite == "nemochonk" ? nemo_exe : (suite == "engine" ? paths.engine_bin : cpu_bench_bin));
+        ec.end_object();
+        jb.field_raw("effective_config", ec.str());
+    }
 
     std::string cases_json = "[";
     for (size_t ci = 0; ci < cases.size(); ++ci) {

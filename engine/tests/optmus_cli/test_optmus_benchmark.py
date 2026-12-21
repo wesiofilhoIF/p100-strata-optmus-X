@@ -106,6 +106,71 @@ def main() -> int:
         run0 = json.loads(r.stdout)["cases"][0]["runs"][0]
         check(run0["status"] == "ok" and run0["decode_tps"] == 40.0 and run0["prefill_tps"] == 200.0, f"metrics from diag log ({run0})")
 
+        # 1c. AUD-07: hardware.* from config.toml reaches the engine (same flags as `launch`); an explicit flag after -- wins, once
+        for k, v in (("hardware.vram_reserve_mib", "1234"), ("hardware.ram_keep_gib", "3.5"), ("hardware.resident_budget_gib", "9.25"),
+                     ("hardware.expert_cache", "4096"), ("hardware.gpu", "1")):
+            rs = run(cli, ["config", "set", k, v], env)
+            check(rs.returncode == 0, f"config set {k} ({rs.stderr})")
+        r = run(cli, [*base, "--tokens", "1,2,3", "--dry-run"], env)
+        a = json.loads(r.stdout)["cases"][0]["argv"]
+        def flag(argv, f):
+            return argv[argv.index(f) + 1] if f in argv else None
+        check(r.returncode == 0 and flag(a, "--vram-reserve-mib") == "1234" and flag(a, "--ram-keep-gib") == "3.50"
+              and flag(a, "--resident-budget-gib") == "9.25" and flag(a, "--expert-cache") == "4096" and flag(a, "--gpu") == "1",
+              f"config.toml memory/GPU limits are forwarded to the engine ({a})")
+        eff = json.loads(r.stdout)["effective_config"]
+        check(eff["vram_reserve_mib"] == 1234 and eff["gpu"] == "1" and eff["expert_cache"] == "4096", f"effective_config reported ({eff})")
+        r = run(cli, [*base, "--tokens", "1,2,3", "--dry-run", "--", "--vram-reserve-mib", "7"], env)
+        a = json.loads(r.stdout)["cases"][0]["argv"]
+        check(a.count("--vram-reserve-mib") == 1 and flag(a, "--vram-reserve-mib") == "7", "an explicit flag replaces the config value (no duplicate)")
+        for k in ("hardware.vram_reserve_mib", "hardware.ram_keep_gib", "hardware.resident_budget_gib", "hardware.expert_cache", "hardware.gpu"):
+            run(cli, ["config", "unset", k], env)
+
+        # 1d. AUD-07: a malformed config.toml is an error (exit 2), for dry-run and real runs, not a silent fallback to defaults
+        cfgfile = tmp / "cfg" / "strata-optmus" / "config.toml"
+        good = cfgfile.read_text() if cfgfile.exists() else None
+        cfgfile.parent.mkdir(parents=True, exist_ok=True)
+        cfgfile.write_text("[broken\n", encoding="utf-8")
+        for extra in (["--dry-run"], []):
+            r = run(cli, [*base, "--tokens", "1,2,3", *extra], env)
+            check(r.returncode == 2, f"benchmark with a malformed config.toml exits 2 {extra} (rc={r.returncode})")
+        if good is None:
+            cfgfile.unlink()
+        else:
+            cfgfile.write_text(good)
+
+        # 1e. AUD-07: a missing engine binary is a missing dependency (exit 3), not a generic runtime error
+        r = run(cli, ["benchmark", "--engine-bin", str(tmp / "no-such-engine"), "--model", str(model), "--allow-no-gpu", "--tokens", "1,2", "--json"], env)
+        check(r.returncode == 3 and json.loads(r.stdout)["status"] == "missing_dependency", f"missing --engine-bin exits 3 (rc={r.returncode} {r.stdout[:200]})")
+
+        # 1f. AUD-07: nemochonk suite takes a model directory and honours --engine-bin
+        nemo = tmp / "fake-nemochonk"
+        nemo.write_text("#!/bin/sh\necho '| Mode | GPUs | Prompt (tok) | Gen (tok) | pp (tok/s) | tg (tok/s) | VRAM Hit% | Promotes |'\n"
+                        "echo '|---|---:|---:|---:|---:|---:|---:|---:|'\n"
+                        "echo '| Base | 1 | 512 | 8 | 900.50 | 31.25 | 87.5% | 4 |'\n"
+                        "echo \"$@\" > " + str(tmp / "nemo.args") + "\n", encoding="utf-8")
+        nemo.chmod(0o755)
+        mdir = tmp / "model-dir"
+        mdir.mkdir()
+        r = run(cli, ["benchmark", "--suite", "nemochonk", "--engine-bin", str(nemo), "--model", str(mdir), "--pp", "512", "--tg", "8",
+                      "--allow-no-gpu", "--json"], env)
+        check(r.returncode == 0, f"nemochonk accepts a model directory and runs the --engine-bin binary (rc={r.returncode} {r.stdout[:300]} {r.stderr[:200]})")
+        nrep = json.loads(r.stdout)
+        check(nrep["cases"][0]["argv"][0] == str(nemo) and (tmp / "nemo.args").exists(), "--engine-bin selected the nemochonk binary")
+        check(str(mdir) in (tmp / "nemo.args").read_text(), "the model directory reached the nemochonk binary")
+        r = run(cli, ["benchmark", "--suite", "nemochonk", "--engine-bin", str(nemo), "--model", str(tmp / "absent-dir"), "--pp", "512", "--allow-no-gpu", "--json"], env)
+        check(r.returncode == 2, "a model path that does not exist is still rejected for nemochonk")
+
+        # 1g. AUD-07: long synthetic prompts go through per-run files that are removed afterwards (no shared fixed name)
+        prompts = tmp / "cache" / "strata-optmus" / "benchmarks" / "prompts"
+        r1 = run(cli, [*base, "--pp", "2048", "--tg", "2", "--context", "4096"], senv)
+        r2 = run(cli, [*base, "--pp", "2048", "--tg", "2", "--context", "4096"], senv)
+        check(r1.returncode == 0 and r2.returncode == 0, f"long-prompt benchmark runs (rc={r1.returncode}/{r2.returncode} {r1.stdout[:200]} {r1.stderr[:200]})")
+        f1 = flag(json.loads(r1.stdout)["cases"][0]["argv"], "--tokens-file")
+        f2 = flag(json.loads(r2.stdout)["cases"][0]["argv"], "--tokens-file")
+        check(f1 and f2 and f1 != f2, f"two runs use different prompt files ({f1} / {f2})")
+        check(not prompts.exists() or not list(prompts.iterdir()), "prompt files are removed after the run")
+
         # 2. hfma2 and default (stock) kernels.
         dump.unlink()
         run(cli, [*base, "--tokens", "1,2,3", "--kernel", "hfma2"], dirty)

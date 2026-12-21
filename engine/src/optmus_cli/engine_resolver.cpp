@@ -28,11 +28,6 @@ bool env_has(const EnvMap& env, const std::string& key) {
     return env.find(key) != env.end();
 }
 
-std::string format_gib(double v) {
-    std::ostringstream oss;
-    oss << std::fixed << std::setprecision(2) << v;
-    return oss.str();
-}
 
 std::string dirname_of(const std::string& p) {
     if (p.empty()) return {};
@@ -156,6 +151,12 @@ bool validate_engine_token_args(const std::vector<std::string>& args, int64_t co
 }
 
 }  // namespace
+
+std::string format_gib(double v) {
+    std::ostringstream oss;
+    oss << std::fixed << std::setprecision(2) << v;
+    return oss.str();
+}
 
 // Whether an environment variable / option NAME denotes a credential (its value must not be echoed or persisted).
 // Rules are word-based, not a blunt substring match, so technical counters such as STRATA_PREFILL_YIELD_TOKENS or
