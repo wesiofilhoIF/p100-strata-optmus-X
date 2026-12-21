@@ -7,7 +7,7 @@ arch=('x86_64')
 url='https://github.com/wesiofilhoIF/p100-strata-optmus-X'
 license=('MIT')
 depends=('bash' 'gcc-libs' 'glibc')
-# gcc14: nvcc 12.8 rejects GCC 15+ as host compiler, so the CUDA 12.x engine cannot be built without it (CPU-only builds
+# gcc14: NOT in the official Arch repositories (AUR / chaotic-aur; install it before makepkg). nvcc 12.8 rejects GCC 15+ as host compiler, so the CUDA 12.x engine cannot be built without it (CPU-only builds
 # with STRATA_OPTMUS_CUDA=off do not need it: install with --nodeps/--ignorearch only if you really want that).
 makedepends=('cmake' 'ninja' 'git' 'python' 'gcc14')
 optdepends=(

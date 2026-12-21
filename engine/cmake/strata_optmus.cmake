@@ -170,6 +170,14 @@ if(STRATA_BUILD_OPTMUS_CLI)
     message(WARNING "strata-optmus: engine/third_party/zstd-dec/LICENSE is missing; the bundled zstd decoder would ship without its licence")
   endif()
 
+  # The engine links the vendored ggml static libraries (libggml-cpu.a / libggml-base.a): its MIT notice travels too.
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/strata-ggml/LICENSE")
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/third_party/strata-ggml/LICENSE"
+      DESTINATION "${_optmus_lic_dir}" RENAME "GGML-MIT.txt" COMPONENT optmus)
+  else()
+    message(WARNING "strata-optmus: engine/third_party/strata-ggml/LICENSE is missing; the linked ggml code would ship without its licence")
+  endif()
+
   # Tests (100% offline & deterministic)
   if(STRATA_BUILD_TESTS)
     add_executable(strata_optmus_cli_test

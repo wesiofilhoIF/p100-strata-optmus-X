@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Launcher wrapper for P100 Strata Optmus X engine binary.
-# Avoids colliding with upstream /usr/bin/strata and prepends CUDA 12.x libraries when present.
+# Avoids colliding with upstream /usr/bin/strata and appends CUDA 12.x libraries (after the user's own LD_LIBRARY_PATH) when present.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -18,24 +18,26 @@ if [[ ! -x "$ENGINE_BIN" ]]; then
     exit 3
 fi
 
-prepend_ld() {
+# Append, never prepend: what the user already put in LD_LIBRARY_PATH keeps precedence, then the directory this package was
+# configured with, then CUDA 12.8, then any other 12.x (in glob order). Duplicates are skipped.
+append_ld() {
     local dir="$1"
     if [[ -n "$dir" && -d "$dir" ]]; then
         case ":${LD_LIBRARY_PATH:-}:" in
             *":${dir}:"*) ;;
-            *) export LD_LIBRARY_PATH="${dir}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" ;;
+            *) export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+${LD_LIBRARY_PATH}:}${dir}" ;;
         esac
     fi
 }
 
-prepend_ld "$CONFIGURED_CUDA_LIBDIR"
+append_ld "$CONFIGURED_CUDA_LIBDIR"
 for _d in /opt/cuda-12.8/lib64 /opt/cuda-12.*/lib64; do   # never CUDA 13+: it cannot run sm_60 code
-    prepend_ld "$_d"
+    append_ld "$_d"
 done
 
 # Run-time requirements of a CUDA engine: tell the user what is missing instead of a bare loader error.
 if command -v ldd >/dev/null 2>&1; then
-    _missing="$(ldd "$ENGINE_BIN" 2>/dev/null | sed -n 's/^[[:space:]]*\(lib[^ ]*\) => not found.*/\1/p' | tr '\n' ' ')"
+    _missing="$(LC_ALL=C ldd "$ENGINE_BIN" 2>/dev/null | sed -n 's/^[[:space:]]*\(lib[^ ]*\) => not found.*/\1/p' | tr '\n' ' ' || true)"
     if [[ -n "$_missing" ]]; then
         echo "strata-optmus-engine: missing shared libraries: ${_missing}" >&2
         case "$_missing" in

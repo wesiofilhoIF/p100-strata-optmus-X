@@ -51,6 +51,8 @@ def main() -> int:
         check(f"notices/{n.name}" in cm, f"cmake installs notices/{n.name}")
     check("third_party/zstd-dec/LICENSE" in cm and "ZSTD-DEC-BSD-3-CLAUSE.txt" in cm, "cmake installs the zstd-dec licence")
     check((repo / "engine" / "third_party" / "zstd-dec" / "LICENSE").is_file(), "zstd-dec LICENSE exists")
+    check("third_party/strata-ggml/LICENSE" in cm and "GGML-MIT.txt" in cm, "cmake installs the vendored ggml licence (NEW-09/AUD-10)")
+    check((repo / "engine" / "third_party" / "strata-ggml" / "LICENSE").is_file(), "strata-ggml LICENSE exists")
 
     # Syntax checks
     r_pb = subprocess.run(["bash", "-n", str(pkgbuild)], text=True, capture_output=True)
@@ -61,6 +63,27 @@ def main() -> int:
 
     r_wr = subprocess.run(["bash", "-n", str(wrapper)], text=True, capture_output=True)
     check(r_wr.returncode == 0, f"bash -n wrapper failed: {r_wr.stderr}")
+
+    # NEW-09: the wrapper never puts CUDA directories ahead of the user's own LD_LIBRARY_PATH; ldd runs with LC_ALL=C
+    check("LC_ALL=C ldd" in wrapper.read_text(encoding="utf-8"), "wrapper runs ldd with LC_ALL=C")
+    import os
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="optmus-wrap-") as td:
+        t = Path(td)
+        cuda = t / "cfgcuda"
+        cuda.mkdir()
+        eng = t / "eng.sh"
+        eng.write_text('#!/bin/sh\necho "$LD_LIBRARY_PATH"\n', encoding="utf-8")
+        eng.chmod(0o755)
+        rendered = t / "wrapper.sh"
+        rendered.write_text(wrapper.read_text(encoding="utf-8").replace("@STRATA_OPTMUS_CUDA_LIBDIR@", str(cuda))
+                            .replace("@CMAKE_INSTALL_FULL_LIBDIR@", str(t)), encoding="utf-8")
+        rendered.chmod(0o755)
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "STRATA_OPTMUS_ENGINE_BIN": str(eng), "LD_LIBRARY_PATH": "/user/own/lib"}
+        r = subprocess.run(["bash", str(rendered)], text=True, capture_output=True, env=env)
+        parts = r.stdout.strip().split(":")
+        check(r.returncode == 0 and parts[0] == "/user/own/lib" and str(cuda) in parts and parts.index(str(cuda)) > 0,
+              f"user LD_LIBRARY_PATH stays first, configured CUDA dir appended ({r.stdout!r} {r.stderr!r})")
 
     if shutil.which("fish"):
         r_fc = subprocess.run(["fish", "-n", str(fish_comp)], text=True, capture_output=True)
