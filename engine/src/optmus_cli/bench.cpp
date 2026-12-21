@@ -106,11 +106,71 @@ bool parse_tokens_ms_tps(const std::string& rest, int64_t& n, double& ms, double
         if (!plain_number(f, tt, &fe)) return false;
         fe = skip_blanks(fe);
         if (std::strncmp(fe, "ms", 2) != 0) return false;
+        fe = skip_blanks(fe + 2);
+        if (*fe != ')') return false;                      // the trailer is "(time to first token <T> ms)"
+        if (*skip_blanks(fe + 1) != '\0') return false;   // nothing after it
     }
     n = nn;
     ms = m;
     tps = t;
     if (ttft) *ttft = tt;
+    return true;
+}
+
+// strata-q36 summary, after "strata-q36:". Both forms printed by q36_engine.cu are accepted (all numbers plain, finite, >= 0):
+//   " prompt N tokens in X ms (Y tok/s), M generated in Z ms (W tok/s)"
+//   " prompt N tokens in X ms, M generated in Z ms (W tok/s), MTP D drafts: A of B accepted (P%)"   (MTP; no prompt tok/s)
+// Lines such as "prompt experts on ..." or "prompt chunk (...)" simply do not parse. A missing prompt rate is derived from N and X.
+bool parse_q36_summary(const std::string& rest, int64_t& pn, double& pms, double& pt, int64_t& gn, double& gms, double& gt) {
+    const char* p = skip_blanks(rest.c_str());
+    if (std::strncmp(p, "prompt", 6) != 0) return false;
+    p = skip_blanks(p + 6);
+    auto uint_at = [&](int64_t& v) {
+        if (*p < '0' || *p > '9') return false;
+        long long x = 0;
+        int digits = 0;
+        while (*p >= '0' && *p <= '9') { if (++digits > 15) return false; x = x * 10 + (*p - '0'); ++p; }
+        v = x;
+        p = skip_blanks(p);
+        return true;
+    };
+    auto word = [&](const char* w) {
+        const size_t n = std::strlen(w);
+        if (std::strncmp(p, w, n) != 0) return false;
+        p = skip_blanks(p + n);
+        return true;
+    };
+    const char* e = nullptr;
+    if (!uint_at(pn) || !word("tokens") || !word("in")) return false;
+    if (!plain_number(p, pms, &e)) return false;
+    p = skip_blanks(e);
+    if (!word("ms")) return false;
+    bool have_pt = false;
+    if (*p == '(') {
+        p = skip_blanks(p + 1);
+        if (!plain_number(p, pt, &e)) return false;
+        p = skip_blanks(e);
+        if (!word("tok/s") || *p != ')') return false;
+        p = skip_blanks(p + 1);
+        have_pt = true;
+    }
+    if (*p != ',') return false;
+    p = skip_blanks(p + 1);
+    if (!uint_at(gn) || !word("generated") || !word("in")) return false;
+    if (!plain_number(p, gms, &e)) return false;
+    p = skip_blanks(e);
+    if (!word("ms") || *p != '(') return false;
+    p = skip_blanks(p + 1);
+    if (!plain_number(p, gt, &e)) return false;
+    p = skip_blanks(e);
+    if (!word("tok/s") || *p != ')') return false;
+    p = skip_blanks(p + 1);
+    if (*p != '\0') {   // only the MTP statistics may follow
+        if (*p != ',') return false;
+        p = skip_blanks(p + 1);
+        if (std::strncmp(p, "MTP", 3) != 0) return false;
+    }
+    if (!have_pt) pt = pms > 0.0 ? static_cast<double>(pn) * 1000.0 / pms : 0.0;
     return true;
 }
 
@@ -287,23 +347,18 @@ bool parse_engine_metrics(const std::string& text, EngineMetrics& out) {
     });
     // Qwen3.6 / Qwen4 path: "strata-q36: prompt N tokens in X ms (Y tok/s), M generated in Z ms (W tok/s)"
     if (!out.have_prefill || !out.have_decode) {
-        const std::string tag = "strata-q36: prompt ";
-        size_t p = text.find(tag);
-        if (p != std::string::npos) {
-            size_t eol = text.find('\n', p);
-            const std::string line = text.substr(p + tag.size(), eol == std::string::npos ? std::string::npos : eol - p - tag.size());
-            long long pn = 0, gn = 0;
-            double pms = 0, pt = 0, gms = 0, gt = 0;
-            // 'strata-q36: prompt %zu tokens in %.1f ms (%.1f tok/s), %zu generated in %.1f ms (%.1f tok/s)'
-            if (std::sscanf(line.c_str(), "%lld tokens in %lf ms (%lf tok/s), %lld generated in %lf ms (%lf tok/s)",
-                            &pn, &pms, &pt, &gn, &gms, &gt) == 6) {
-                if (!out.have_prefill) {
-                    out.prefill_tokens = pn; out.prefill_ms = pms; out.prefill_tps = pt; out.have_prefill = true;
-                }
-                if (!out.have_decode) {
-                    out.decode_tokens = gn; out.decode_ms = gms; out.decode_tps = gt; out.have_decode = true;
-                }
-            }
+        int64_t pn = 0, gn = 0;
+        double pms = 0, pt = 0, gms = 0, gt = 0;
+        const bool got = scan_lines(text, "strata-q36:", [&](const std::string& rest) {   // the last valid summary wins
+            int64_t pn2 = 0, gn2 = 0;
+            double pms2 = 0, pt2 = 0, gms2 = 0, gt2 = 0;
+            if (!parse_q36_summary(rest, pn2, pms2, pt2, gn2, gms2, gt2)) return false;
+            pn = pn2; pms = pms2; pt = pt2; gn = gn2; gms = gms2; gt = gt2;
+            return true;
+        });
+        if (got) {
+            if (!out.have_prefill) { out.prefill_tokens = pn; out.prefill_ms = pms; out.prefill_tps = pt; out.have_prefill = true; }
+            if (!out.have_decode) { out.decode_tokens = gn; out.decode_ms = gms; out.decode_tps = gt; out.have_decode = true; }
         }
     }
     return out.have_prefill || out.have_decode;

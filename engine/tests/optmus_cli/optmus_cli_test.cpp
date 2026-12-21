@@ -402,6 +402,26 @@ void test_bench_helpers() {
     check(parse_engine_metrics("strata-q36: prompt 10 tokens in 50.0 ms (200.0 tok/s), 4 generated in 100.0 ms (40.0 tok/s)\n", q) &&
               q.prefill_tps == 200.0 && q.decode_tps == 40.0 && q.decode_tokens == 4,
           "qwen3.6 summary line parsed");
+    {   // NEW-07: the MTP form (no prompt tok/s), the last valid summary, noise lines and bad numbers
+        EngineMetrics mt;
+        check(parse_engine_metrics("strata-q36: prompt experts on the fused int8 kernels\n"
+                                   "strata-q36: prompt 4 tokens in 20.0 ms, 4 generated in 80.0 ms (50.0 tok/s), MTP 2 drafts: 3 of 4 accepted (75%)\n",
+                                   mt) && mt.have_prefill && mt.have_decode && mt.decode_tps == 50.0 && mt.decode_tokens == 4 &&
+                  mt.prefill_tps == 200.0 && mt.prefill_ms == 20.0,
+              "MTP summary parsed (prompt rate derived), 'prompt experts' noise skipped");
+        check(parse_engine_metrics("strata-q36: prompt 2 tokens in 10.0 ms (200.0 tok/s), 2 generated in 50.0 ms (40.0 tok/s)\n"
+                                   "strata-q36: prompt 8 tokens in 40.0 ms (200.0 tok/s), 8 generated in 100.0 ms (80.0 tok/s)\n", mt) &&
+                  mt.decode_tokens == 8 && mt.decode_tps == 80.0,
+              "last strata-q36 summary wins");
+        for (const char* bad : {"strata-q36: prompt 4 tokens in nan ms (1.0 tok/s), 4 generated in 100.0 ms (40.0 tok/s)\n",
+                                "strata-q36: prompt 4 tokens in 5.0 ms (inf tok/s), 4 generated in 100.0 ms (40.0 tok/s)\n",
+                                "strata-q36: prompt 4 tokens in -5.0 ms (1.0 tok/s), 4 generated in 100.0 ms (40.0 tok/s)\n",
+                                "strata-q36: prompt 4 tokens in 5.0 ms (1.0 tok/s), 4 generated in 1e2 ms (40.0 tok/s)\n",
+                                "strata-q36: prompt 4 tokens in 5.0 ms (1.0 tok/s), 4 generated in 100.0 ms (40.0 tok/s) trailing\n"})
+            check(!parse_engine_metrics(bad, mt), (std::string("rejected: ") + bad).c_str());
+        check(!parse_engine_metrics("prefill  3 tokens in 5.0 ms -> 60.0 tok/s (time to first token 7.5 ms\n", mt),
+              "TTFT trailer without the closing parenthesis is rejected");
+    }
 
     {   // AUD-06: credential names are redacted, technical *_TOKENS counters are not
         for (const char* n : {"STRATA_API_KEY", "STRATA_APIKEY", "strata_api_key", "STRATA_FOO_TOKEN", "STRATA_HF_TOKEN", "STRATA_ACCESS_TOKEN",
