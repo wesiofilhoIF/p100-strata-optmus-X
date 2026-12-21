@@ -29,6 +29,23 @@ prepend_ld() {
 }
 
 prepend_ld "$CONFIGURED_CUDA_LIBDIR"
-prepend_ld "/opt/cuda-12.8/lib64"
+for _d in /opt/cuda-12.8/lib64 /opt/cuda-12.*/lib64; do   # never CUDA 13+: it cannot run sm_60 code
+    prepend_ld "$_d"
+done
+
+# Run-time requirements of a CUDA engine: tell the user what is missing instead of a bare loader error.
+if command -v ldd >/dev/null 2>&1; then
+    _missing="$(ldd "$ENGINE_BIN" 2>/dev/null | sed -n 's/^[[:space:]]*\(lib[^ ]*\) => not found.*/\1/p' | tr '\n' ' ')"
+    if [[ -n "$_missing" ]]; then
+        echo "strata-optmus-engine: missing shared libraries: ${_missing}" >&2
+        case "$_missing" in
+            *libcuda.so*) echo "  libcuda.so.1 comes from the NVIDIA driver (Arch: nvidia-utils); the P100 needs a driver that supports it." >&2 ;;
+        esac
+        case "$_missing" in
+            *libcudart*|*libcublas*) echo "  libcudart/libcublas .so.12 come from a CUDA 12.x toolkit (e.g. /opt/cuda-12.8); CUDA 13 cannot run sm_60 code." >&2 ;;
+        esac
+        exit 3
+    fi
+fi
 
 exec "$ENGINE_BIN" "$@"

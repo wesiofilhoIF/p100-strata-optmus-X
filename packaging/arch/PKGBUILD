@@ -7,11 +7,12 @@ arch=('x86_64')
 url='https://github.com/wesiofilhoIF/p100-strata-optmus-X'
 license=('MIT')
 depends=('bash' 'gcc-libs' 'glibc')
-makedepends=('cmake' 'ninja' 'git' 'python')
+# gcc14: nvcc 12.8 rejects GCC 15+ as host compiler, so the CUDA 12.x engine cannot be built without it (CPU-only builds
+# with STRATA_OPTMUS_CUDA=off do not need it: install with --nodeps/--ignorearch only if you really want that).
+makedepends=('cmake' 'ninja' 'git' 'python' 'gcc14')
 optdepends=(
   'cuda: CUDA toolkit; the Tesla P100 (sm_60) engine needs a CUDA 12.x install under /opt/cuda-12.x (CUDA 13+ cannot target sm_60)'
-  'gcc14: Required as the host compiler for the CUDA 12.x engine build (nvcc 12.8 rejects GCC 15+)'
-  'nvidia-utils: GPU detection and libcuda.so.1 runtime for NVIDIA cards'
+  'nvidia-utils: libcuda.so.1 (NVIDIA driver library) and nvidia-smi; REQUIRED to run the CUDA engine on the P100'
   'python: OpenAI-compatible HTTP server wrapper (terminal/serve/server.py)'
   'python-jinja: Server chat template rendering'
   'python-yaml: Server configuration parsing'
@@ -53,6 +54,9 @@ build() {
   local cuda_mode="${STRATA_OPTMUS_CUDA:-auto}"
   local geom="${STRATA_OPTMUS_GEOMETRY:-q4_lite}"
   local jobs="${STRATA_OPTMUS_JOBS:-2}"
+  # on (default): ggml-cpu is built for an AVX2 baseline, so the package runs on any x86-64 CPU with AVX2.
+  # off: -march=native for the build host only; the binary may die with SIGILL on an older CPU (local builds only).
+  local portable="${STRATA_OPTMUS_PORTABLE:-on}"
   local -a cmake_args=(
     -S "${src}/engine"
     -B "${srcdir}/build"
@@ -64,6 +68,13 @@ build() {
     -DSTRATA_BUILD_OPTMUS_CLI=ON
     -DSTRATA_BUILD_TESTS=ON
   )
+  case "$portable" in
+    on)  cmake_args+=(-DSTRATA_PORTABLE=ON) ;;
+    off) printf '==> WARNING: STRATA_OPTMUS_PORTABLE=off: the CPU code is tuned to THIS machine (-march=native); do not copy the package to another CPU\n' >&2
+         cmake_args+=(-DSTRATA_PORTABLE=OFF) ;;
+    *)   printf 'ERROR: STRATA_OPTMUS_PORTABLE must be on or off (got %s).\n' "$portable" >&2
+         return 1 ;;
+  esac
 
   local cuda_root=""
   if [[ "$cuda_mode" == "on" ]]; then
@@ -129,6 +140,10 @@ check() {
 }
 
 package() {
+  # NOTE: depends are static on purpose (makepkg --printsrcinfo evaluates package(), so a depends+= there would leak a
+  # CUDA-only dependency into .SRCINFO). A CUDA build needs, at run time, libcuda.so.1 from nvidia-utils and libcudart/libcublas
+  # (.so.12) from a CUDA 12.x toolkit under /opt/cuda-12.x (no Arch package provides it: the repo cuda is 13.x);
+  # the engine wrapper checks both and says what is missing. See packaging/arch/README.md.
   DESTDIR="${pkgdir}" cmake --install "${srcdir}/build" --component optmus
   # The CMake install component puts the licences under the project name; Arch wants them under $pkgname only.
   if [[ -d "${pkgdir}/usr/share/licenses/strata-optmus" && ! -e "${pkgdir}/usr/share/licenses/${pkgname}" ]]; then

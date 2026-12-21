@@ -206,5 +206,9 @@ if(STRATA_BUILD_OPTMUS_CLI)
     endif()
   endif()
 
+  if(NOT STRATA_PORTABLE AND NOT STRATA_ISA_FLOOR)
+    message(STATUS "strata-optmus: ggml-cpu is built with -march=native (this host's CPU); do not distribute or copy this build to another CPU - "
+                   "configure with -DSTRATA_PORTABLE=ON (preset p100-sm60-portable, Arch package default) for an AVX2-baseline binary")
+  endif()
   message(STATUS "strata-optmus CLI: ON (backend=${_optmus_backend}, geometry=${_optmus_geom}, commit=${STRATA_OPTMUS_GIT_COMMIT})")
 endif()

@@ -105,6 +105,16 @@
         "STRATA_BUILD_OPTMUS_CLI": "ON",
         "STRATA_BUILD_TESTS": "ON"
       }
+    },
+    {
+      "name": "p100-sm60-portable",
+      "displayName": "Tesla P100 (sm_60) CUDA 12.8 + q4_lite, portable CPU code (distributable)",
+      "description": "Same as p100-sm60 but with STRATA_PORTABLE=ON: ggml-cpu is built for an AVX2 baseline instead of -march=native, so the binary does not SIGILL on an older CPU than the build host. Use this for anything that is copied to another machine (Arch package default).",
+      "inherits": "p100-sm60",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "STRATA_PORTABLE": "ON"
+      }
     }
   ],
   "buildPresets": [

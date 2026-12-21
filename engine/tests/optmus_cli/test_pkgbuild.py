@@ -33,6 +33,18 @@ def main() -> int:
     check('DESTDIR="${pkgdir}" cmake --install' in text, "PKGBUILD installs cleanly into pkgdir")
     check("/usr/bin/strata\"" not in text and "RENAME strata\n" not in text, "PKGBUILD must not overwrite /usr/bin/strata")
 
+    # AUD-03: distributable builds must not be -march=native; gcc14 is a build requirement; srcinfo matches
+    check('STRATA_OPTMUS_PORTABLE:-on' in text and "-DSTRATA_PORTABLE=ON" in text, "PKGBUILD builds portable CPU code by default")
+    check("'gcc14'" in text.split("optdepends=(")[0], "gcc14 is a makedepend, not only an optdepend")
+    check("gcc14:" not in text.split("optdepends=(")[1].split(")")[0], "gcc14 is not listed as optional")
+    srcinfo = (pkgbuild.parent / ".SRCINFO").read_text(encoding="utf-8")
+    check("makedepends = gcc14" in srcinfo and "optdepends = gcc14" not in srcinfo, ".SRCINFO matches the gcc14 change")
+    check(srcinfo.count("depends = nvidia-utils") == 1 and "\n\tdepends = nvidia-utils" not in srcinfo, "nvidia-utils stays optional in .SRCINFO")
+    check("libcuda.so.1" in wrapper.read_text(encoding="utf-8") and "exit 3" in wrapper.read_text(encoding="utf-8"), "wrapper reports missing CUDA/driver libraries")
+    if shutil.which("makepkg"):
+        r_si = subprocess.run(["makepkg", "--printsrcinfo", "-p", str(pkgbuild.resolve())], text=True, capture_output=True, cwd=str(pkgbuild.parent))
+        check(r_si.returncode == 0 and r_si.stdout == srcinfo, ".SRCINFO is in sync with the PKGBUILD (makepkg --printsrcinfo)")
+
     # Syntax checks
     r_pb = subprocess.run(["bash", "-n", str(pkgbuild)], text=True, capture_output=True)
     check(r_pb.returncode == 0, f"bash -n PKGBUILD failed: {r_pb.stderr}")
