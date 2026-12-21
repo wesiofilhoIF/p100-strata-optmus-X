@@ -15,6 +15,10 @@ bool ensure_dir(const std::string& dir_path, std::string& err);            // mi
 bool ensure_private_dir(const std::string& dir_path, std::string& err);    // owned by us, no group/other bits
 bool file_exists(const std::string& path);
 bool read_text_file(const std::string& path, std::string& out, std::string& err);
+// Reads a regular file through ONE descriptor (checks and read cannot race): FIFOs, devices and directories are refused, so are files
+// over max_bytes. nofollow refuses a final symlink; require_own requires the file to belong to the current user.
+bool read_regular_file(const std::string& path, std::string& out, std::string& err, size_t max_bytes, bool nofollow = false,
+                       bool require_own = false);
 // Atomic, fsync()ed replacement; refuses symlink/non-regular targets; result has exactly `mode`.
 bool write_file_atomic(const std::string& path, const std::string& content, std::string& err, mode_t mode = 0600);
 // write_file_atomic() into a private directory of this program (config, state, cache): for files that may hold secrets.

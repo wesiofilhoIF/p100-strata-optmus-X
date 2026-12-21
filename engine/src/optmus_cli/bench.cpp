@@ -171,18 +171,13 @@ bool parse_token_list(const std::string& text, std::vector<int64_t>& out, std::s
 }
 
 bool load_token_file(const std::string& path, std::vector<int64_t>& out, std::string& err) {
-    std::error_code ec;
-    if (!std::filesystem::is_regular_file(path, ec)) {
-        err = "token file '" + path + "' is not a readable regular file";
+    // One descriptor for type, size and content: no is_regular_file()/file_size()/read() gap to race, and a FIFO or device is
+    // refused instead of blocking or reading forever. A symlink is followed (the user named the path on purpose).
+    std::string text, rerr;
+    if (!read_regular_file(path, text, rerr, kMaxTokenFileBytes)) {
+        err = "token file: " + rerr;
         return false;
     }
-    const auto sz = std::filesystem::file_size(path, ec);
-    if (ec || sz > kMaxTokenFileBytes) {
-        err = "token file '" + path + "' is too large (max " + std::to_string(kMaxTokenFileBytes) + " bytes)";
-        return false;
-    }
-    std::string text;
-    if (!read_text_file(path, text, err)) return false;
     if (!parse_token_list(text, out, err)) {
         err = "token file '" + path + "': " + err;
         return false;

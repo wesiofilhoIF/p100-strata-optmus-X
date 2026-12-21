@@ -134,28 +134,33 @@ bool ensure_dir(const std::string& dir_path, std::string& err) {
 // directory is accepted (users do move logs to a larger disk); a link to somebody else's directory is refused.
 bool ensure_private_dir(const std::string& dir_path, std::string& err) {
     if (!ensure_dir(dir_path, err)) return false;
+    // One descriptor for check and chmod: the directory cannot be swapped for another object in between.
+    const int fd = ::open(dir_path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) {
+        err = errno == ENOTDIR ? "'" + dir_path + "' is not a directory" : "cannot open '" + dir_path + "': " + std::strerror(errno);
+        return false;
+    }
     struct stat st {};
-    if (::stat(dir_path.c_str(), &st) != 0) {
+    bool ok = true;
+    if (::fstat(fd, &st) != 0) {
         err = "cannot stat '" + dir_path + "': " + std::strerror(errno);
-        return false;
-    }
-    if (!S_ISDIR(st.st_mode)) {
+        ok = false;
+    } else if (!S_ISDIR(st.st_mode)) {
         err = "'" + dir_path + "' is not a directory";
-        return false;
-    }
-    if (st.st_uid != ::geteuid()) {
+        ok = false;
+    } else if (st.st_uid != ::geteuid()) {
         err = "refusing to use '" + dir_path + "': it is owned by uid " + std::to_string(static_cast<long long>(st.st_uid)) +
               ", not by the current user";
-        return false;
-    }
-    if ((st.st_mode & 077) != 0) {
+        ok = false;
+    } else if ((st.st_mode & 077) != 0) {
         const mode_t tightened = (st.st_mode & 07777 & ~static_cast<mode_t>(077)) | 0700;
-        if (::chmod(dir_path.c_str(), tightened) != 0) {
+        if (::fchmod(fd, tightened) != 0) {
             err = "cannot restrict permissions of '" + dir_path + "': " + std::strerror(errno);
-            return false;
+            ok = false;
         }
     }
-    return true;
+    ::close(fd);
+    return ok;
 }
 
 bool ensure_parent_dir(const std::string& file_path, std::string& err) {
@@ -169,20 +174,55 @@ bool file_exists(const std::string& path) {
     return std::filesystem::exists(path, ec);
 }
 
-bool read_text_file(const std::string& path, std::string& out, std::string& err) {
-    std::ifstream ifs(path, std::ios::binary);
-    if (!ifs) {
-        err = "cannot open '" + path + "' for reading: " + std::strerror(errno);
+bool read_regular_file(const std::string& path, std::string& out, std::string& err, size_t max_bytes, bool nofollow,
+                       bool require_own) {
+    out.clear();
+    // O_NONBLOCK: opening a FIFO must not hang; it is refused right after by the S_ISREG check.
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | (nofollow ? O_NOFOLLOW : 0));
+    if (fd < 0) {
+        err = (errno == ELOOP ? "refusing to follow a symbolic link at '" + path + "'"
+                              : "cannot open '" + path + "' for reading: " + std::strerror(errno));
         return false;
     }
-    std::ostringstream oss;
-    oss << ifs.rdbuf();
-    out = oss.str();
-    if (ifs.bad()) {
-        err = "failed reading '" + path + "'";
+    struct stat st {};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        err = "'" + path + "' is not a regular file";
+        ::close(fd);
         return false;
     }
+    if (require_own && st.st_uid != ::geteuid()) {
+        err = "refusing to read '" + path + "': it is owned by another user";
+        ::close(fd);
+        return false;
+    }
+    if (static_cast<uint64_t>(st.st_size) > max_bytes) {
+        err = "'" + path + "' is too large (max " + std::to_string(max_bytes) + " bytes)";
+        ::close(fd);
+        return false;
+    }
+    char buf[65536];
+    for (;;) {
+        const ssize_t n = ::read(fd, buf, sizeof buf);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            err = "failed reading '" + path + "': " + std::strerror(errno);
+            ::close(fd);
+            return false;
+        }
+        if (n == 0) break;
+        out.append(buf, static_cast<size_t>(n));
+        if (out.size() > max_bytes) {   // grew while reading
+            err = "'" + path + "' is too large (max " + std::to_string(max_bytes) + " bytes)";
+            ::close(fd);
+            return false;
+        }
+    }
+    ::close(fd);
     return true;
+}
+
+bool read_text_file(const std::string& path, std::string& out, std::string& err) {
+    return read_regular_file(path, out, err, 64u << 20, /*nofollow=*/false, /*require_own=*/false);
 }
 
 // Crash-safe replacement: the data goes to a new file in the same directory (O_EXCL|O_NOFOLLOW, so a pre-planted
@@ -288,12 +328,34 @@ int open_private_append(const std::string& path, std::string& err) {
     return fd;
 }
 
+// Empties a log file the user owns. Never follows a symlink and never touches anything but a regular file: the check is made on the
+// opened descriptor, so a path swapped after the check cannot redirect the truncation. A missing file is not an error (the caller
+// reports "nothing to clear"); a dangling or planted symlink is.
 bool truncate_private_file(const std::string& path, std::string& err) {
-    const int fd = ::open(path.c_str(), O_WRONLY | O_TRUNC | O_NOFOLLOW | O_CLOEXEC);
+    const int fd = ::open(path.c_str(), O_WRONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0) {
-        err = "cannot truncate '" + path + "': " + std::strerror(errno);
+        if (errno == ENOENT) return true;
+        err = errno == ELOOP ? "refusing to truncate '" + path + "': it is a symbolic link"
+                             : "cannot truncate '" + path + "': " + std::strerror(errno);
         return false;
     }
+    struct stat st {};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        err = "refusing to truncate '" + path + "': not a regular file";
+        ::close(fd);
+        return false;
+    }
+    if (st.st_uid != ::geteuid()) {
+        err = "refusing to truncate '" + path + "': it is owned by another user";
+        ::close(fd);
+        return false;
+    }
+    if (::ftruncate(fd, 0) != 0) {
+        err = "cannot truncate '" + path + "': " + std::strerror(errno);
+        ::close(fd);
+        return false;
+    }
+    if ((st.st_mode & 077) != 0) (void)::fchmod(fd, 0600);
     ::close(fd);
     return true;
 }

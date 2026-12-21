@@ -15,6 +15,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -1932,58 +1935,85 @@ int cmd_logs(int argc, char** argv, const XdgPaths& xdg) {
         return 0;
     }
 
+    // lstat, not file_exists(): a dangling symlink must not look like "no file" (it used to print "cleared" and do nothing).
+    struct stat lst {};
+    const bool have_entry = ::lstat(log_path.c_str(), &lst) == 0;
+
     if (clear) {
         if (dry_run) {
             std::printf("dry-run: would truncate %s\n", log_path.c_str());
             return 0;
         }
-        if (file_exists(log_path)) {
-            std::string terr;
-            if (!truncate_private_file(log_path, terr)) {
-                std::fprintf(stderr, "error: %s\n", terr.c_str());
-                return rc_of(ExitCode::RuntimeError);
-            }
+        if (!have_entry) {
+            std::printf("nothing to clear: %s does not exist\n", log_path.c_str());
+            return 0;
+        }
+        std::string terr;
+        if (!truncate_private_file(log_path, terr)) {
+            std::fprintf(stderr, "error: %s\n", terr.c_str());
+            return rc_of(ExitCode::RuntimeError);
         }
         std::printf("cleared %s\n", log_path.c_str());
         return 0;
     }
 
-    if (!file_exists(log_path)) {
+    if (!have_entry) {
         std::fprintf(stderr, "no log file yet: %s\n", log_path.c_str());
         return rc_of(ExitCode::ProcessStateError);
     }
 
-    std::ifstream ifs(log_path, std::ios::binary);
-    if (!ifs) {
-        std::fprintf(stderr, "error: cannot open '%s'\n", log_path.c_str());
+    // The log may be named by the state file, which another process could have forged: open without following a symlink and
+    // only accept a regular file of this user (the same rule the writer applies in open_private_append).
+    const int lfd = ::open(log_path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    if (lfd < 0) {
+        std::fprintf(stderr, "error: cannot open '%s': %s\n", log_path.c_str(),
+                     errno == ELOOP ? "it is a symbolic link (refused)" : std::strerror(errno));
+        return rc_of(ExitCode::RuntimeError);
+    }
+    struct stat fst {};
+    if (::fstat(lfd, &fst) != 0 || !S_ISREG(fst.st_mode) || fst.st_uid != ::geteuid()) {
+        std::fprintf(stderr, "error: refusing to read '%s': not a regular file owned by the current user\n", log_path.c_str());
+        ::close(lfd);
+        return rc_of(ExitCode::RuntimeError);
+    }
+    FILE* fp = ::fdopen(lfd, "rb");
+    if (!fp) {
+        std::fprintf(stderr, "error: cannot open '%s': %s\n", log_path.c_str(), std::strerror(errno));
+        ::close(lfd);
         return rc_of(ExitCode::RuntimeError);
     }
 
     std::deque<std::string> tail;
-    std::string line;
-    while (std::getline(ifs, line)) {
-        if (lines > 0) {
-            tail.push_back(line);
-            if (tail.size() > lines) tail.pop_front();
-        }
+    char* lbuf = nullptr;
+    size_t lcap = 0;
+    ssize_t ln;
+    while ((ln = ::getline(&lbuf, &lcap, fp)) >= 0) {
+        if (lines == 0) continue;
+        size_t n = static_cast<size_t>(ln);
+        if (n > 0 && lbuf[n - 1] == '\n') --n;
+        tail.emplace_back(lbuf, n);
+        if (tail.size() > lines) tail.pop_front();
     }
     for (const auto& l : tail) std::printf("%s\n", l.c_str());
     std::fflush(stdout);
 
     if (follow) {
-        ifs.clear();
+        clearerr(fp);
         while (true) {
-            std::streampos pos = ifs.tellg();
-            if (std::getline(ifs, line)) {
-                std::printf("%s\n", line.c_str());
+            const long pos = std::ftell(fp);
+            ln = ::getline(&lbuf, &lcap, fp);
+            if (ln > 0 && lbuf[ln - 1] == '\n') {
+                std::printf("%.*s\n", static_cast<int>(ln - 1), lbuf);
                 std::fflush(stdout);
             } else {
-                ifs.clear();
-                if (pos >= 0) ifs.seekg(pos);
+                clearerr(fp);
+                if (ln > 0 && pos >= 0) std::fseek(fp, pos, SEEK_SET);   // a partial line: wait until it is complete
                 std::this_thread::sleep_for(std::chrono::milliseconds(200));
             }
         }
     }
+    std::free(lbuf);
+    std::fclose(fp);
     return 0;
 }
 

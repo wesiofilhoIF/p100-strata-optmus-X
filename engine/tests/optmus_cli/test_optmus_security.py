@@ -201,6 +201,63 @@ def main() -> int:
         r = run(cli, ["logs", "--clear"], env)
         check(r.returncode != 0 and victim.read_text() == "orig", "logs --clear refuses a symlinked log")
 
+        # 9. AUD-09: a dangling symlink is an error, not a silent "cleared"; reading one is refused too
+        log.unlink()
+        log.symlink_to(tmp / "does-not-exist")
+        r = run(cli, ["logs", "--clear"], env)
+        check(r.returncode != 0 and "cleared" not in r.stdout and not (tmp / "does-not-exist").exists(),
+              f"logs --clear on a dangling symlink fails and creates nothing (rc={r.returncode} {r.stdout!r} {r.stderr!r})")
+        r = run(cli, ["logs"], env)
+        check(r.returncode != 0 and "symbolic link" in r.stderr and victim.read_text() == "orig", f"logs refuses to read through a symlink ({r.stderr!r})")
+        log.unlink()
+
+        # 10. AUD-09: a missing log is "nothing to clear" (success); a directory or FIFO in its place is refused, not followed or hung on
+        r = run(cli, ["logs", "--clear"], env)
+        check(r.returncode == 0 and "nothing to clear" in r.stdout, f"logs --clear with no log is a no-op ({r.stdout!r})")
+        log.mkdir()
+        r = run(cli, ["logs", "--clear"], env)
+        check(r.returncode != 0, "logs --clear refuses a directory")
+        log.rmdir()
+        os.mkfifo(log)
+        r = run(cli, ["logs", "--clear"], env, timeout=10)
+        check(r.returncode != 0, "logs --clear refuses a FIFO without hanging")
+        r = run(cli, ["logs"], env, timeout=10)
+        check(r.returncode != 0, "logs refuses to read a FIFO without hanging")
+        log.unlink()
+
+        # 11. AUD-09: a loose 0644 log is tightened by --clear and really emptied; content is read back through the descriptor
+        log.write_text("one\ntwo\nthree\n")
+        log.chmod(0o644)
+        r = run(cli, ["logs", "-n", "2"], env)
+        check(r.returncode == 0 and r.stdout == "two\nthree\n", f"logs tail through the descriptor ({r.stdout!r})")
+        r = run(cli, ["logs", "--clear"], env)
+        check(r.returncode == 0 and log.stat().st_size == 0 and mode(log) == 0o600, f"logs --clear empties and tightens ({oct(mode(log))})")
+
+        # 12. AUD-09: --tokens-file of benchmark refuses FIFOs/devices/directories/oversized files instead of blocking, and reads a symlinked file
+        if cfgfile.is_symlink():
+            cfgfile.unlink()   # step 7 left a symlinked (and no longer valid) config behind
+        tokf = tmp / "toks.txt"
+        tokf.write_text("1,2,3\n")
+        modelf = tmp / "m.gguf"
+        modelf.write_bytes(b"GGUF")
+        fifo = tmp / "toks.fifo"
+        os.mkfifo(fifo)
+        base = ["benchmark", "--dry-run", "--allow-no-gpu", "--model", str(modelf), "--suite", "engine", "--json"]
+        r = run(cli, [*base, "--tokens-file", str(fifo)], env, timeout=10)
+        check(r.returncode == 2 and "not a regular file" in r.stderr, f"--tokens-file FIFO refused without hanging ({r.stderr!r})")
+        r = run(cli, [*base, "--tokens-file", "/dev/zero"], env, timeout=10)
+        check(r.returncode == 2, "--tokens-file /dev/zero refused (no unbounded read)")
+        r = run(cli, [*base, "--tokens-file", str(tmp)], env, timeout=10)
+        check(r.returncode == 2, "--tokens-file directory refused")
+        big = tmp / "big.txt"
+        big.write_bytes(b"1," * (5 * 1024 * 1024))
+        r = run(cli, [*base, "--tokens-file", str(big)], env, timeout=20)
+        check(r.returncode == 2 and "too large" in r.stderr, f"oversized --tokens-file refused ({r.stderr[:120]!r})")
+        link = tmp / "toks.link"
+        link.symlink_to(tokf)
+        r = run(cli, [*base, "--tokens-file", str(link)], env, timeout=10)
+        check(r.returncode == 0, f"a symlinked --tokens-file the user named is still read ({r.stderr!r})")
+
     print("strata_optmus_security_test: ALL PASSED")
     return 0
 
