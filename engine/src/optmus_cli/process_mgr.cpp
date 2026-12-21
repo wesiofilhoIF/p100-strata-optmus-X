@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <sstream>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
@@ -254,10 +255,22 @@ bool parse_instance_state(const std::string& json_text, InstanceState& out, std:
 
 bool load_instance_state(const std::string& path, InstanceState& out, bool& existed, std::string& err) {
     out = InstanceState{};
-    existed = file_exists(path);
-    if (!existed) return true;
+    // lstat, not file_exists(): a symlink (even a dangling one) is an anomaly to report, never to follow or to ignore (NEW-06)
+    struct stat lst {};
+    existed = false;
+    if (::lstat(path.c_str(), &lst) != 0) {
+        if (errno == ENOENT) return true;
+        existed = true;
+        err = "cannot stat '" + path + "': " + std::strerror(errno);
+        return false;
+    }
+    existed = true;
+    if (S_ISLNK(lst.st_mode)) {
+        err = "'" + path + "' is a symbolic link; the instance state is never read through links";
+        return false;
+    }
     std::string text;
-    if (!read_text_file(path, text, err)) return false;
+    if (!read_regular_file(path, text, err, 1u << 20, /*nofollow=*/true, /*require_own=*/true)) return false;
     return parse_instance_state(text, out, err);
 }
 
@@ -334,7 +347,7 @@ ExitCode launch_managed(const LaunchSpec& spec,
             return ExitCode::ProcessStateError;
         }
         if (!dry_run) {
-            if (existing.pgid > 1 && group_alive(static_cast<pid_t>(existing.pgid))) {
+            if (vs == VerifyStatus::NotRunning && existing.pgid > 1 && group_alive(static_cast<pid_t>(existing.pgid))) {
                 err = "the previous instance (PID " + std::to_string(existing.pid) + ") is gone but its process group " +
                       std::to_string(existing.pgid) + " still has live members (an orphaned engine may hold GPU memory). "
                       "Run 'strata-optmus stop' to clean it up.";
@@ -379,10 +392,19 @@ ExitCode launch_managed(const LaunchSpec& spec,
         if (log_fd < 0) return ExitCode::RuntimeError;
     }
 
+    // Handshake pipe (close-on-exec). The child holds the write end until execvp (or _exit), so EOF on the read end means
+    // "setsid() has run" (or the child is gone). Only then is kill(-pid) meaningful: before setsid() the group does not exist.
+    int sync_fd[2] = {-1, -1};
+    if (!foreground && ::pipe2(sync_fd, O_CLOEXEC) != 0) {
+        err = std::string("pipe failed: ") + std::strerror(errno);
+        if (log_fd >= 0) ::close(log_fd);
+        return ExitCode::RuntimeError;
+    }
     pid_t pid = ::fork();
     if (pid < 0) {
         err = std::string("fork failed: ") + std::strerror(errno);
         if (log_fd >= 0) ::close(log_fd);
+        if (sync_fd[0] >= 0) { ::close(sync_fd[0]); ::close(sync_fd[1]); }
         return ExitCode::RuntimeError;
     }
     if (pid == 0) {
@@ -413,6 +435,21 @@ ExitCode launch_managed(const LaunchSpec& spec,
     }
 
     if (log_fd >= 0) ::close(log_fd);
+    if (sync_fd[0] >= 0) {
+        ::close(sync_fd[1]);
+        char b;
+        ssize_t rn;
+        do { rn = ::read(sync_fd[0], &b, 1); } while (rn < 0 && errno == EINTR);
+        ::close(sync_fd[0]);
+    }
+    // Abandon a launched child: SIGKILL (SIGTERM could be ignored and waitpid would then block for as long as the engine
+    // runs). The group exists by now (see the handshake), so the whole tree goes; foreground has no group of its own.
+    auto abandon_child = [&]() {
+        ::kill(foreground ? pid : -pid, SIGKILL);
+        if (!foreground) ::kill(pid, SIGKILL);
+        int w = 0;
+        while (::waitpid(pid, &w, 0) < 0 && errno == EINTR) {}
+    };
 
     InstanceState st;
     st.pid = static_cast<int64_t>(pid);
@@ -420,9 +457,7 @@ ExitCode launch_managed(const LaunchSpec& spec,
     st.pgid = foreground ? 0 : static_cast<int64_t>(pid);
     if (st.starttime_ticks.empty()) {
         // Without a start time the instance could never be verified later: do not leave an unmanageable process behind.
-        ::kill(foreground ? pid : -pid, SIGKILL);
-        int wst0 = 0;
-        ::waitpid(pid, &wst0, 0);
+        abandon_child();
         err = "cannot read the start time of the launched process (/proc/" + std::to_string(static_cast<long long>(pid)) + "/stat)";
         return ExitCode::RuntimeError;
     }
@@ -440,9 +475,7 @@ ExitCode launch_managed(const LaunchSpec& spec,
     st.signature = spec.signature;
 
     if (!write_private_file_atomic(xdg.state_file, serialize_instance_state(st), err)) {
-        ::kill(foreground ? pid : -pid, SIGTERM);
-        int wst = 0;
-        ::waitpid(pid, &wst, 0);
+        abandon_child();
         return ExitCode::RuntimeError;
     }
 
@@ -464,8 +497,20 @@ ExitCode launch_managed(const LaunchSpec& spec,
         ::sigaction(SIGTERM, &old_term, nullptr);
         g_child_pid = -1;
 
-        std::string rm_err;
-        remove_file_if_exists(xdg.state_file, rm_err);
+        {   // remove the state only under the lock and only if it still describes THIS instance
+            StateLock rl;
+            std::string lerr;
+            if (rl.acquire(xdg.state_file, lerr)) {
+                InstanceState cur;
+                bool cur_existed = false;
+                std::string cerr;
+                if (load_instance_state(xdg.state_file, cur, cur_existed, cerr) && cur_existed &&
+                    cur.pid == st.pid && cur.starttime_ticks == st.starttime_ticks) {
+                    std::string rm_err;
+                    remove_file_if_exists(xdg.state_file, rm_err);
+                }
+            }
+        }
         out_state = st;
         if (WIFEXITED(status)) {
             int code = WEXITSTATUS(status);
@@ -504,7 +549,13 @@ ExitCode stop_managed(const XdgPaths& xdg,
     out_res.dry_run = dry_run;
 
     StateLock lock;
-    if (!dry_run && file_exists(xdg.state_file) && !lock.acquire(xdg.state_file, err)) return ExitCode::ProcessStateError;
+    if (!dry_run) {
+        // always take the lock when the state directory exists (a concurrent launch may be writing the file right now)
+        std::error_code dec;
+        const std::string sdir = std::filesystem::path(xdg.state_file).parent_path().string();
+        if (!sdir.empty() && std::filesystem::is_directory(sdir, dec) && !lock.acquire(xdg.state_file, err))
+            return ExitCode::ProcessStateError;
+    }
 
     InstanceState st;
     bool existed = false;
@@ -558,7 +609,7 @@ ExitCode stop_managed(const XdgPaths& xdg,
                               std::to_string(st.pgid);
             return ExitCode::Ok;
         }
-        if (orphans < 0 && !dry_run) {
+        if (orphans < 0) {   // also in --dry-run: it must not announce a cleanup the real run would refuse
             out_res.refused = true;
             err = "the instance leader is gone and group " + std::to_string(st.pgid) +
                   " contains processes that cannot be proven to be ours; refusing to signal them. Inspect " + xdg.state_file;

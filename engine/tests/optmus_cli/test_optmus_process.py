@@ -199,6 +199,30 @@ def main() -> int:
             check(r.returncode == 0, "stop after the concurrent launches")
             check(wait_for(lambda: not any(alive(p) for p in pids)), "the winner's tree is gone")
 
+            # 7b. NEW-06: instance.json as a symlink (valid or dangling) is refused, never followed, never signalled
+            statefile.unlink(missing_ok=True)
+            ext = tmp / "external_state.json"
+            ext.write_text(json.dumps({"pid": 9999999, "starttime_ticks": "1", "pgid": 9999999}), encoding="utf-8")
+            for target, label in ((ext, "valid"), (tmp / "nope.json", "dangling")):
+                statefile.unlink(missing_ok=True)
+                statefile.symlink_to(target)
+                r = run(cli, ["status", "--json"], env)
+                check("symbolic link" in (r.stdout + r.stderr) and "\"state\":\"stale\"" not in r.stdout, f"status refuses a {label} symlink ({r.stdout} {r.stderr})")
+                r = run(cli, ["stop", "--json"], env)
+                check(r.returncode == 4 and statefile.is_symlink(), f"stop refuses a {label} symlink, link kept ({r.returncode} {r.stderr})")
+                r = run(cli, base, {**env, "STUB_PIDFILE": str(tmp / "p.txt")})
+                check(r.returncode == 4 and statefile.is_symlink(), f"launch refuses a {label} symlink ({r.returncode} {r.stderr})")
+            statefile.unlink(missing_ok=True)
+
+            # 7c. NEW-08: stop --dry-run reports the same refusal as the real run when the group has foreign members
+            #     (covered by 6); a leader-less state with an empty group is cleaned in both modes
+            statefile.write_text(json.dumps({"pid": 9999999, "starttime_ticks": "1", "pgid": 0}), encoding="utf-8")
+            statefile.chmod(0o600)
+            r = run(cli, ["stop", "--dry-run", "--json"], env)
+            check(r.returncode == 0 and statefile.exists(), f"dry-run keeps the stale state ({r.returncode} {r.stderr})")
+            r = run(cli, ["stop", "--json"], env)
+            check(r.returncode == 0 and not statefile.exists(), f"real stop cleans the stale state ({r.returncode} {r.stderr})")
+
             # 8. benchmark timeout leaves no orphan: the engine stub forks a grandchild and hangs
             gpid = tmp / "grandchild.pid"
             hang = tmp / "hang.sh"
