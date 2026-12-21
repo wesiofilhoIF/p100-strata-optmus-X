@@ -23,6 +23,11 @@ for tool in /usr/bin/gcc-14 /usr/bin/g++-14; do
   [[ -x "$tool" ]] || die "${tool} is missing (the p100-sm60 preset uses it as the nvcc host compiler)"
 done
 "$nvcc" --version | tail -n 2
+# nvcc 12.8 accepts GCC 6..14 as host compiler: record which one this run uses, and refuse a drift to another major version
+# (the distribution package gcc-14 floats with security updates inside 14.x, which is fine; 15+ is not).
+host_major="$(/usr/bin/g++-14 -dumpfullversion 2>/dev/null | cut -d. -f1)"
+echo "host compiler: $(/usr/bin/g++-14 --version | head -n1)"
+[[ "$host_major" == 14 ]] || die "/usr/bin/g++-14 reports major version '${host_major}', expected 14"
 
 launcher=()
 if [[ "${USE_CCACHE:-0}" == "1" ]] && command -v ccache >/dev/null 2>&1; then

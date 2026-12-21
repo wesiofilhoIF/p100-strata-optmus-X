@@ -35,11 +35,14 @@ macro(strata_cuda_toolchain)
                     "card pass it: -DCMAKE_CUDA_ARCHITECTURES=native (the GPUs in this PC), 75 (RTX 20), 86 (RTX 30), "
                     "89 (RTX 40), or a list like \"86;120\".")
   endif()
+  set(_strata_cuda_has75plus OFF)  # some architecture >= sm_75 (or native/all, which cannot be told apart here) is in the list
   set(_strata_cuda_below75 OFF)   # an architecture below sm_75 in the list (only with STRATA_EXPERIMENTAL_SM60): tests of sm_75+ device code are not built
   foreach(_a IN LISTS CMAKE_CUDA_ARCHITECTURES)
     string(REGEX REPLACE "(a|-.*$)" "" _base "${_a}")     # 120-real / 120a-real / 120-virtual are still 120
     if(_base MATCHES "^[0-9]+$" AND _base LESS 75)
       set(_strata_cuda_below75 ON)
+    else()
+      set(_strata_cuda_has75plus ON)
     endif()
     # Turing port: developed and measured on sm_120 (RTX 50); the tf32 mma in the QSA scorer has a
     # portable fp32-FMA fallback, so RTX 20 (75), 30 (86), RTX 40 (89) and RTX 50 (120) build too.
@@ -88,10 +91,15 @@ macro(strata_cuda_toolchain)
   message(STATUS "Strata: CUDA enabled, arch ${CMAKE_CUDA_ARCHITECTURES}")
   set(_strata_gpu_runtime_target CUDA::cudart)
   set(_strata_gpu_blas_target CUDA::cublas)
-  if(TARGET CUDA::cublasLt AND CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 12.8)
+  if(TARGET CUDA::cublasLt AND CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 12.8 AND _strata_cuda_has75plus)
     list(APPEND _strata_gpu_blas_target CUDA::cublasLt)
     add_compile_definitions(STRATA_CUBLASLT_MXFP8=1)
     message(STATUS "Strata: CUDA ${CMAKE_CUDA_COMPILER_VERSION} cuBLASLt MXFP8 (VEC32_UE8M0) dense prefill enabled")
+  elseif(TARGET CUDA::cublasLt AND CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL 12.8)
+    # AUD-11: a build whose every architecture is below sm_75 (the Pascal/Volta STRATA_EXPERIMENTAL_SM60 build) can never run the
+    # MXFP8 (Blackwell) or Ampere-int8 prefill paths that this macro compiles in; leaving it off keeps cuBLASLt out of the link and
+    # the engine on the same code the toolkits older than 12.8 build.  Builds that name any sm_75+ architecture are unchanged.
+    message(STATUS "Strata: cuBLASLt MXFP8 prefill NOT enabled (every architecture in '${CMAKE_CUDA_ARCHITECTURES}' is below sm_75)")
   endif()
   set(_strata_gpu_include_directories ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES})
 endmacro()
