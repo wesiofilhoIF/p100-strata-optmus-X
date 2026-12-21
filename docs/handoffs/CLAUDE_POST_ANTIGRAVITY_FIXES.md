@@ -119,3 +119,10 @@ Testes de mutação (o teste novo falha no código antigo): AUD-02/08, 04, 05, 0
 - **Decisão do dono:** procedência e redistribuição dos notices (AUD-10); tamanho dos arquivos grandes do repositório (`docs/bench-results`, `pagoda-preview.webp`); exigência de `gcc14` para quem só quer o CLI CPU.
 - **Delegação:** o Codex foi usado na fase anterior (revisão); nesta fase não houve delegação (o MCP do OpenCode falha com ENOENT e o OMP não foi acionado), todo o código foi escrito e revisado diretamente.
 - **Push:** nada foi enviado; os commits desta fase estão só locais (`d1ddad4` … `ecbb15c` + este do handoff).
+
+## Próximos passos (estado ao fim da sessão)
+1. **Push pendente de autorização do dono:** 12 commits locais sobre `cab1eab` (`d1ddad4` … `cd3f6f6` + este). `origin/main` ainda está em `cab1eab`. Nada foi enviado, nenhum workflow remoto disparado.
+2. Depois do push: conferir o CI `optmus-ci` (`cli-and-tests`, `sanitizers-cli`, `docs`).
+3. Com P100 física: rodar a matriz de paridade (AUD-02), `benchmark` com flags de memória (AUD-07) e comparar o prefill sem MXFP8 (AUD-11).
+4. Decidir os itens do dono: procedência dos notices (AUD-10), arquivos grandes do repositório, `gcc14` como makedepend.
+5. Reproduzir localmente: `cd engine && ctest --test-dir build/p100-optmus-cpu -R optmus`; CUDA sem GPU: `CUDA_ROOT=/opt/cuda-12.8 JOBS=6 .github/scripts/cuda12_sm60_compile.sh`.
