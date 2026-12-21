@@ -1,6 +1,6 @@
 # Correção dos 11 achados do Antigravity (AUD-01 … AUD-11)
 
-Base: `cab1eab` (auditoria do Antigravity sobre `4fd725c`). Os 13 commits das AUD-01…11 foram enviados: `origin/main` = `85ec497` e o CI `optmus-ci` (run `50793012890`) passou nos 3 jobs automáticos (os 2 manuais ficaram `skipped`). A re-auditoria `ANTIGRAVITY_REAUDIT_85EC497.md` gerou os achados NEW-01…10, tratados na seção final; esses commits ainda estão **só locais**.
+Base: `cab1eab` (auditoria do Antigravity sobre `4fd725c`). Os 13 commits das AUD-01…11 foram enviados: `origin/main` = `85ec497` e o CI `optmus-ci` (run `50793012890`) passou nos 3 jobs automáticos (os 2 manuais ficaram `skipped`). A re-auditoria `ANTIGRAVITY_REAUDIT_85EC497.md` gerou os achados NEW-01…10, tratados na seção final; esses commits foram enviados ao `origin/main` a pedido do dono ("Suba o git", 21/12/2026); o CI deles deve ser conferido no GitHub Actions.
 Host sem GPU NVIDIA: nenhuma afirmação de desempenho ou de execução CUDA/P100. Esta página é atualizada a cada etapa.
 
 Legenda: **CORRIGIDO** = mudança + teste de regressão que falha no código antigo (teste de mutação feito); **PENDENTE** = ainda não tratado.
@@ -118,10 +118,10 @@ Testes de mutação (o teste novo falha no código antigo): AUD-02/08, 04, 05, 0
 - **Não executado:** `makepkg -si` / `pacman -U` (proibido), workflow remoto `cuda12-sm60-compile` e `cpu-sanitizers-full` (custo; sem autorização), build do pacote com CUDA (só instalação simulada de uma árvore existente).
 - **Decisão do dono:** procedência e redistribuição dos notices (AUD-10); tamanho dos arquivos grandes do repositório (`docs/bench-results`, `pagoda-preview.webp`); exigência de `gcc14` para quem só quer o CLI CPU.
 - **Delegação:** o Codex foi usado na fase anterior (revisão); nesta fase não houve delegação (o MCP do OpenCode falha com ENOENT e o OMP não foi acionado), todo o código foi escrito e revisado diretamente.
-- **Push:** as AUD-01…11 foram enviadas em `85ec497` (autorizado pelo dono). Os commits da seção NEW-01…10 estão só locais.
+- **Push:** as AUD-01…11 foram enviadas em `85ec497` (autorizado pelo dono). Os commits da seção NEW-01…10 e da etapa 1 multimodal foram enviados em 21/12/2026 (autorizado pelo dono).
 
 ## Próximos passos (estado ao fim da sessão)
-1. **Push (AUD-01…11) já feito** (`85ec497`, CI verde). **Push dos commits NEW-01…10 pendente de autorização do dono.**
+1. **Push (AUD-01…11) já feito** (`85ec497`, CI verde). **Push dos commits NEW-01…10 feito em 21/12/2026 (autorizado).**
 2. Depois do próximo push: conferir o CI `optmus-ci` (`cli-and-tests`, `sanitizers-cli`, `docs`).
 3. Com P100 física: rodar a matriz de paridade (AUD-02), `benchmark` com flags de memória (AUD-07) e comparar o prefill sem MXFP8 (AUD-11).
 4. Decidir os itens do dono: procedência dos notices (AUD-10), arquivos grandes do repositório, `gcc14` como makedepend.
@@ -145,4 +145,9 @@ Fonte: `docs/handoffs/ANTIGRAVITY_REAUDIT_85EC497.md` (commit `2121f6f`). Cada a
 | AUD-10 (extra) | PARCIAL → instalado | packaging | `engine/third_party/strata-ggml/LICENSE` passa a ser instalado como `GGML-MIT.txt`; procedência dos notices herdados continua decisão do dono. |
 
 Validação local: `ctest -R optmus` 8/8 na árvore CPU e 8/8 sob ASan+UBSan; `strata_optmus_cli_test` 202 checks, 0 falhas. Não reexecutei o build CUDA nem a suíte completa de 264 testes (nenhuma mudança toca o motor CUDA). Sem P100: nada aqui afirma desempenho ou paridade numérica.
+
+## Estado final da sessão (21/12/2026)
+- Enviado: re-auditoria do Antigravity, correções NEW-01…10, script `build_sm60.sh` do leitor de imagem e o handoff `CLAUDE_MULTIMODAL_QWEN4.md` (só a etapa 1; etapas 2–4 não iniciadas).
+- Não feito: nenhum teste em GPU, nenhum workflow manual remoto, nenhum download de modelo ou de código externo (PR #8095 de vídeo continua pendente de autorização).
+- Próximos passos: conferir o CI do push; com P100, rodar a matriz de paridade e o `strata-vision --gpu`; decidir vídeo (PR #8095, licença) e áudio (Parakeet).
 

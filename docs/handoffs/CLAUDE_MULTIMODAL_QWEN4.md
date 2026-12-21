@@ -15,3 +15,7 @@ Pedido (via outra sessão, com as palavras do usuário "Mande pra fazer em sequ�
 - Modelo do leitor: `mmproj-F16.gguf` do `unsloth/Qwen4-35B-A3B-GGUF` (899 283 584 bytes, SHA-256 `71f3cbc1…0160`) já consta em `terminal/setup.py` com tamanho e hash; **não foi baixado** (download precisa de autorização).
 - Leitor na GPU em vez da CPU: com 16 GB de RAM o da CPU custa ~0,9 GB residentes. O comportamento "sob demanda, libera após 120 s" é do motor/servidor e **não foi verificado** aqui.
 - **Falta (só com a P100 + modelo):** rodar `strata-vision --mmproj mmproj-F16.gguf --gpu` numa imagem, comparar com a torre CPU (`own/compare_towers.py`, `own/gate_gpu.py`) e medir tempo e VRAM.
+
+## Estado ao fim da sessão (21/12/2026)
+Etapa 1 enviada ao `origin/main` a pedido do dono ("Suba o git ... tá no limite do mensal"). Etapas 2, 3 e 4 ficam para a próxima sessão; a 3 precisa de autorização para obter o PR #8095 e conferir a licença antes de portar qualquer código.
+
