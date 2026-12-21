@@ -41,6 +41,9 @@ if mode == "nometrics":
     print("hello"); sys.exit(0)
 if mode == "hang":
     import time; time.sleep(30)
+if mode == "diag":   # AUD-04: diagnostics that start with the metric words come BEFORE the real summary lines
+    sys.stderr.write("prefill: half2 experts active (sm_60)\n")
+    sys.stderr.write("decode: warm-up skipped\n")
 toks = val("--tokens")
 if toks is None and val("--tokens-file"):
     toks = open(val("--tokens-file")).read()
@@ -96,6 +99,12 @@ def main() -> int:
         check(case["prompt_tokens"] == 4 and case["runs"][0]["decode_tps"] == 40.0 and case["runs"][0]["prefill_tps"] == 200.0,
               "metrics parsed from engine output")
         check(rep["vram_used_mib"] is None and rep["gpu_available"] is False, "no fabricated VRAM / GPU info")
+
+        # 1b. AUD-04: a diagnostic line starting with "prefill"/"decode" must not turn a valid run into no_metrics
+        r = run(cli, [*base, "--tokens", "1,2,3,4", "--tg", "5"], {**senv, "STUB_MODE": "diag"})
+        check(r.returncode == 0, f"diagnostic-prefixed log still yields metrics (rc={r.returncode} {r.stdout[:300]})")
+        run0 = json.loads(r.stdout)["cases"][0]["runs"][0]
+        check(run0["status"] == "ok" and run0["decode_tps"] == 40.0 and run0["prefill_tps"] == 200.0, f"metrics from diag log ({run0})")
 
         # 2. hfma2 and default (stock) kernels.
         dump.unlink()

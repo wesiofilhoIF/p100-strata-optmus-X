@@ -24,53 +24,94 @@ bool parse_u64(const std::string& s, uint64_t& out) {
     return true;
 }
 
-// Finds `needle` at the start of a line (after optional spaces) and returns the rest of that line.
-bool find_line(const std::string& text, const std::string& prefix, std::string& rest, size_t from = 0) {
-    size_t pos = from;
+// Calls `accept(rest)` for every line that starts (after optional blanks) with `prefix` followed by a non-identifier
+// character, in order, with the rest of the line (CR stripped). Returns true if `accept` returned true for at least one;
+// when several lines are valid the LAST one wins (a final summary supersedes earlier warm-up or progress lines).
+// Diagnostics that merely start with the same word ("prefill: half2 experts active") are skipped because they do not parse.
+template <typename F>
+bool scan_lines(const std::string& text, const std::string& prefix, F accept) {
+    bool any = false;
+    size_t pos = 0;
     while (pos < text.size()) {
         size_t eol = text.find('\n', pos);
         if (eol == std::string::npos) eol = text.size();
         size_t b = pos;
         while (b < eol && (text[b] == ' ' || text[b] == '\t')) ++b;
-        if (text.compare(b, prefix.size(), prefix) == 0) {
-            rest = text.substr(b + prefix.size(), eol - (b + prefix.size()));
-            return true;
+        size_t e = eol;
+        while (e > b && text[e - 1] == '\r') --e;
+        if (e - b > prefix.size() && text.compare(b, prefix.size(), prefix) == 0) {
+            const char c = text[b + prefix.size()];
+            const bool ident = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+            if (!ident) {
+                if (accept(text.substr(b + prefix.size(), e - (b + prefix.size())))) any = true;
+            }
         }
         pos = eol + 1;
     }
-    return false;
+    return any;
 }
 
-// "  123 tokens in 45.6 ms  ->  78.9 tok/s  (time to first token 12.3 ms)"
-bool parse_tokens_ms_tps(const std::string& rest, int64_t& n, double& ms, double& tps, double* ttft) {
+// Strict: "<N> tokens in <X> ms -> <Y> tok/s" with nothing else but an optional "(time to first token <T> ms)" after it.
+// Numbers must be plain finite non-negative decimals; "nan", "inf", hex floats and exponents are not metrics.
+bool plain_number(const char* p, double& v, const char** endp) {
+    const char* q = p;
+    if (*q < '0' || *q > '9') return false;
+    while ((*q >= '0' && *q <= '9') || *q == '.') ++q;
     char* e = nullptr;
-    const char* p = rest.c_str();
-    while (*p == ' ') ++p;
-    long long nn = std::strtoll(p, &e, 10);
-    if (e == p) return false;
-    const char* q = std::strstr(e, " in ");
-    if (!q) return false;
-    q += 4;
-    double m = std::strtod(q, &e);
-    if (e == q) return false;
-    const char* r = std::strstr(e, "->");
-    if (!r) return false;
-    r += 2;
-    double t = std::strtod(r, &e);
-    if (e == r) return false;
+    v = std::strtod(p, &e);
+    if (e != q) return false;
+    *endp = q;
+    return std::isfinite(v) && v >= 0.0;
+}
+
+const char* skip_blanks(const char* p) {
+    while (*p == ' ' || *p == '\t') ++p;
+    return p;
+}
+
+bool parse_tokens_ms_tps(const std::string& rest, int64_t& n, double& ms, double& tps, double* ttft) {
+    const char* p = skip_blanks(rest.c_str());
+    if (*p < '0' || *p > '9') return false;
+    long long nn = 0;
+    int digits = 0;
+    while (*p >= '0' && *p <= '9') {
+        if (++digits > 15) return false;
+        nn = nn * 10 + (*p - '0');
+        ++p;
+    }
+    p = skip_blanks(p);
+    if (std::strncmp(p, "tokens", 6) != 0) return false;
+    p = skip_blanks(p + 6);
+    if (std::strncmp(p, "in", 2) != 0 || (p[2] != ' ' && p[2] != '\t')) return false;
+    p = skip_blanks(p + 2);
+    double m = 0, t = 0;
+    const char* e = nullptr;
+    if (!plain_number(p, m, &e)) return false;
+    p = skip_blanks(e);
+    if (std::strncmp(p, "ms", 2) != 0) return false;
+    p = skip_blanks(p + 2);
+    if (std::strncmp(p, "->", 2) != 0) return false;
+    p = skip_blanks(p + 2);
+    if (!plain_number(p, t, &e)) return false;
+    p = skip_blanks(e);
+    if (std::strncmp(p, "tok/s", 5) != 0) return false;
+    p += 5;
+    double tt = -1.0;
+    p = skip_blanks(p);
+    if (*p != '\0') {
+        // only the documented trailer is tolerated
+        if (std::strncmp(p, "(time to first token", 20) != 0) return false;
+        const char* f = skip_blanks(p + 20);
+        const char* fe = nullptr;
+        if (!plain_number(f, tt, &fe)) return false;
+        fe = skip_blanks(fe);
+        if (std::strncmp(fe, "ms", 2) != 0) return false;
+    }
     n = nn;
     ms = m;
     tps = t;
-    if (ttft) {
-        const char* f = std::strstr(e, "time to first token");
-        if (f) {
-            f += std::strlen("time to first token");
-            char* fe = nullptr;
-            double v = std::strtod(f, &fe);
-            if (fe != f) *ttft = v;
-        }
-    }
-    return std::isfinite(ms) && std::isfinite(tps);
+    if (ttft) *ttft = tt;
+    return true;
 }
 
 }  // namespace
@@ -225,29 +266,30 @@ Stats compute_stats(const std::vector<double>& v) {
 
 bool parse_engine_metrics(const std::string& text, EngineMetrics& out) {
     out = EngineMetrics{};
-    std::string rest;
-    // Flash-Next / generic path
-    if (find_line(text, "prefill", rest)) {
-        double ttft = -1.0;
-        if (parse_tokens_ms_tps(rest, out.prefill_tokens, out.prefill_ms, out.prefill_tps, &ttft)) {
-            out.have_prefill = true;
-            out.ttft_ms = ttft;
-        }
-    }
-    if (find_line(text, "decode", rest)) {
-        if (parse_tokens_ms_tps(rest, out.decode_tokens, out.decode_ms, out.decode_tps, nullptr)) out.have_decode = true;
-    }
-    if (find_line(text, "output", rest)) {
+    // Flash-Next / generic path. Only lines in the exact metric format count; the last valid one of each kind wins.
+    scan_lines(text, "prefill", [&](const std::string& rest) {
+        int64_t n = 0;
+        double ms = 0, tps = 0, ttft = -1.0;
+        if (!parse_tokens_ms_tps(rest, n, ms, tps, &ttft)) return false;
+        out.prefill_tokens = n; out.prefill_ms = ms; out.prefill_tps = tps; out.ttft_ms = ttft; out.have_prefill = true;
+        return true;
+    });
+    scan_lines(text, "decode", [&](const std::string& rest) {
+        int64_t n = 0;
+        double ms = 0, tps = 0;
+        if (!parse_tokens_ms_tps(rest, n, ms, tps, nullptr)) return false;
+        out.decode_tokens = n; out.decode_ms = ms; out.decode_tps = tps; out.have_decode = true;
+        return true;
+    });
+    scan_lines(text, "output", [&](const std::string& rest) {
         const size_t colon = rest.find(':');
-        if (colon != std::string::npos) {
-            std::string err;
-            std::vector<int64_t> toks;
-            if (parse_token_list(rest.substr(colon + 1), toks, err)) {
-                out.output_tokens = toks;
-                out.have_output = true;
-            }
-        }
-    }
+        if (colon == std::string::npos) return false;
+        std::string err;
+        std::vector<int64_t> toks;
+        if (!parse_token_list(rest.substr(colon + 1), toks, err)) return false;
+        out.output_tokens = toks; out.have_output = true;
+        return true;
+    });
     // Qwen3.6 / Qwen4 path: "strata-q36: prompt N tokens in X ms (Y tok/s), M generated in Z ms (W tok/s)"
     if (!out.have_prefill || !out.have_decode) {
         const std::string tag = "strata-q36: prompt ";

@@ -403,6 +403,34 @@ void test_bench_helpers() {
               q.prefill_tps == 200.0 && q.decode_tps == 40.0 && q.decode_tokens == 4,
           "qwen3.6 summary line parsed");
 
+    {   // AUD-04: diagnostics that start with the same word must not hide the real metric lines
+        EngineMetrics d;
+        check(parse_engine_metrics("prefill: half2 experts active (sm_60)\n"
+                                   "decode                   4 tokens in 100.0 ms  ->  40.00 tok/s\n"
+                                   "prefill                  3 tokens in 50.0 ms  ->  60.00 tok/s\n", d) &&
+                  d.have_prefill && d.have_decode && d.prefill_tps == 60.0 && d.decode_tps == 40.0 &&
+                  d.prefill_tokens == 3 && d.decode_tokens == 4,
+              "diagnostic 'prefill:' line before the summary is skipped");
+        EngineMetrics o;   // out of order, CRLF, stderr noise in between, a duplicate (last valid wins), a malformed line after
+        check(parse_engine_metrics("strata generate: prefill 3 tokens in 1 chunks, 5.0 ms (600.0 tok/s)\r\n"
+                                   "decode: warming up\r\n"
+                                   "prefill                  3 tokens in 99.0 ms  ->  30.00 tok/s\r\n"
+                                   "output tokens: 1 2 3\r\n"
+                                   "decode                   4 tokens in 100.0 ms  ->  40.00 tok/s\r\n"
+                                   "prefill                  3 tokens in 50.0 ms  ->  60.00 tok/s  (time to first token 7.5 ms)\r\n"
+                                   "decode                   garbage tokens in x ms  ->  y tok/s\r\n", o) &&
+                  o.prefill_tps == 60.0 && o.ttft_ms == 7.5 && o.decode_tps == 40.0,
+              "mixed log: out of order, CRLF, duplicate, malformed line");
+        for (const char* bad : {"decode  4 tokens in nan ms -> 40.0 tok/s\n", "decode  4 tokens in 100.0 ms -> inf tok/s\n",
+                                "decode  4 tokens in -5 ms -> 40.0 tok/s\n", "decode  4 tokens in 100.0 ms -> 40.0\n",
+                                "decode  4 tokens in 100.0 ms -> 40.0 tok/s trailing junk\n", "decode  4 tok in 100.0 ms -> 40.0 tok/s\n",
+                                "decoded 4 tokens in 100.0 ms -> 40.0 tok/s\n", "decode  0x4 tokens in 100.0 ms -> 40.0 tok/s\n",
+                                "decode  4 tokens in 1e3 ms -> 40.0 tok/s\n", "prefill  3 tokens in 5.0 ms -> 60.0 tok/s (time to first token x ms)\n"}) {
+            EngineMetrics z;
+            check(!parse_engine_metrics(bad, z) && !z.have_decode && !z.have_prefill, bad);
+        }
+    }
+
     auto rows = parse_nemochonk_table(
         "| Mode | GPUs | Prompt (tok) | Gen (tok) | pp (tok/s) | tg (tok/s) | VRAM Hit% | Promotes |\n"
         "|---|---:|---:|---:|---:|---:|---:|---:|\n"
