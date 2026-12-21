@@ -47,6 +47,10 @@ if mode == "hang":
     time.sleep(60)
 if mode == "nologits" and ("--dump-logits" in a or "--dump-full-logits" in a):
     sys.stderr.write("error: unknown option --dump-logits\nusage: engine [options]\n"); sys.exit(2)
+if mode == "q36":   # NEW-01: strata-q36 outside --serve rejects --deterministic and --stats (q36_engine.cu option parser)
+    for bad in ("--deterministic", "--stats"):
+        if bad in a:
+            sys.stderr.write("usage: strata-q36 --model GGUF (rejected: %s)\n" % bad); sys.exit(2)
 # logs vary run to run: pid and clock must never matter
 print("log: pid=%d t=%.6f loading..." % (os.getpid(), time.time()))
 if mode == "pathnan":   # AUD-08: file names that contain the words nan / inf are not numeric reports
@@ -259,6 +263,31 @@ def main() -> int:
         check(r0["perf"]["decode_tps"] == 40.0 and r0["perf"]["prefill_tps"] == 200.0, "q36 perf line parsed")
         check(r0["tokens"]["generated"] == [11, 22, 33, 44], "q36 'gen:' tokens parsed")
         check(rep["results"][1]["logits"]["format"] == "q36" and rep["results"][1]["logits"]["rows"] == 4, "q36 rows inferred from --max-new")
+
+        # 13b. NEW-01: the q36 command line carries neither --deterministic nor --stats; the MTP caveat is reported
+        argv = rep["results"][0]["argv"]
+        check("--deterministic" not in argv and "--stats" not in argv, "q36 argv has no --deterministic/--stats")
+        check(any("MTP" in x for x in rep["logits_limitations"]), "q36 report says --dump-full-logits skips MTP")
+        p = run(script, ["--engine", str(stub), "--dry-run", "--json", "--logits-format", "generate"], env=base_env)
+        check("--deterministic" in json.loads(p.stdout)["results"][0]["argv"], "generate format keeps --deterministic/--stats")
+
+        # 13c. NEW-03: a first-window-only comparison says so
+        p, rep = case("iq_xmad", ["--dump-logits"], {**base_env, "STUB_MODE": "native"})
+        check(rep["logits_kinds_observed"] == ["first"] and any("first verify window" in x for x in rep["logits_limitations"]),
+              f"first-window coverage is stated ({rep['logits_limitations']})")
+        check("first verify window" in subprocess.run([sys.executable, str(script), "--engine", str(stub), "--cases", "iq_xmad", "--dump-logits"],
+                                                      text=True, capture_output=True, env={**base_env, "STUB_MODE": "native"}).stdout,
+              "markdown states the 1-window coverage")
+
+        # 13d. NEW-04: --require-logits needs --dump-logits; a failed baseline stops the other cases
+        p = run(script, ["--engine", str(stub), "--require-logits", "--json"], env=base_env)
+        check(p.returncode == 2 and "--dump-logits" in p.stderr, "--require-logits without --dump-logits is a usage error")
+        dump = tmp / "calls.jsonl"
+        if dump.exists():
+            dump.unlink()
+        p, rep = case("iq_xmad,iq_hfma2", ["--dump-logits", "--require-logits"], {**base_env, "STUB_MODE": "nologits", "STUB_DUMP": str(dump)})
+        check(p.returncode == 1 and rep["results"][0]["status"] == "FAIL" and all(r["status"] == "SKIP" for r in rep["results"][1:]),
+              "failed baseline (logits required) skips the candidates")
 
         # 14. AUD-08: absurd header is rejected before anything is read/allocated
         p, rep = case("iq_xmad", ["--dump-logits"], {**base_env, "STUB_MODE": "bighdr"})

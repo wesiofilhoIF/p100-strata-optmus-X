@@ -401,6 +401,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.max_new < 1 or args.timeout < 1 or args.max_logits_bytes < 16 or not math.isfinite(args.logit_tol) or args.logit_tol < 0:
         print("error: --max-new/--timeout must be >= 1, --max-logits-bytes >= 16 and --logit-tol a finite non-negative number", file=sys.stderr)
         return 2
+    if args.require_logits and not args.dump_logits:
+        print("error: --require-logits needs --dump-logits (nothing would be checked otherwise)", file=sys.stderr)
+        return 2
     if not re.fullmatch(r"\s*\d+(\s*,\s*\d+)*\s*", args.tokens):
         print("error: --tokens must be a comma-separated list of non-negative integers", file=sys.stderr)
         return 2
@@ -429,9 +432,10 @@ def main(argv: list[str] | None = None) -> int:
             "--max-context", str(args.max_context),
             "--kv", args.kv,
             "--greedy",
-            "--deterministic",
-            "--stats",
         ]
+        if args.logits_format != "q36":
+            # strata-q36 (q36_engine.cu) rejects both outside --serve ("usage: strata-q36 ..." exit 2)
+            cmd.extend(["--deterministic", "--stats"])
         if args.model:
             cmd.extend(["--native", args.model])
         if logits_file is not None:
@@ -540,6 +544,7 @@ def main(argv: list[str] | None = None) -> int:
                             continue
                         try:
                             cand_logits = open_logits(fpath, kind, args.max_logits_bytes, args.max_new if kind == "q36" else None)
+                            res["logits_kind"] = kind
                             break
                         except LogitsUnavailable as exc:
                             notes.append(f"{kind}: {exc}")
@@ -565,7 +570,8 @@ def main(argv: list[str] | None = None) -> int:
 
                 # --- comparison against the baseline
                 if is_base:
-                    if not reasons and toks:
+                    base_needs_logits = args.require_logits and args.dump_logits and cand_logits is None
+                    if not reasons and toks and not base_needs_logits:
                         baseline_tokens, baseline_logits = toks, cand_logits
                         res["note"] = "baseline reference"
                         if cand_logits is not None:
@@ -622,9 +628,16 @@ def main(argv: list[str] | None = None) -> int:
     any_fail = any(r["status"] in ("FAIL", "ERROR", "TIMEOUT") for r in results)
     compared = [r for r in results if r.get("logits_status") == "compared"]
     limitations = sorted({r["logits_note"] for r in results if r.get("logits_note")})
+    kinds = sorted({r["logits_kind"] for r in results if r.get("logits_kind")})
+    if "first" in kinds:
+        limitations.append("coverage: only the first verify window (STRATA_DUMP_FIRST_LOGITS, one row) was compared for "
+                           "at least one case; the logits of the other generated tokens were not checked")
+    if args.dump_logits and args.logits_format == "q36":
+        limitations.append("--dump-full-logits makes q36_engine.cu skip its MTP path: this comparison does not cover MTP")
     report = {
         "logits_requested": bool(args.dump_logits),
         "logits_format": args.logits_format if args.dump_logits else None,
+        "logits_kinds_observed": kinds,
         "logits_verified": bool(compared) and not any(r.get("logits_status") in ("unavailable", "invalid") for r in results if r["status"] != "SKIP"),
         "logits_cases_compared": len(compared),
         "logits_limitations": limitations,
