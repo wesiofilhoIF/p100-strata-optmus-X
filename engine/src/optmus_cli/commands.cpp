@@ -847,6 +847,8 @@ int cmd_config(int argc, char** argv, const XdgPaths& xdg) {
         std::string norm_val;
         std::string gerr;
         config_get(cfg, pos[0], norm_val, gerr);
+        // The value was just written to the private config file; never echo a credential back (scrollback, CI logs, agent context).
+        if (is_secret_name(pos[0]) && !norm_val.empty()) norm_val = "<redacted>";
         if (as_json) {
             JsonBuilder jb;
             jb.begin_object();

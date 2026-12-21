@@ -66,6 +66,21 @@ def main() -> int:
         check(r.returncode == 0 and mode(cfgfile) == 0o600, "setup --write-config --force rewrites the config as 0600")
         r = run(cli, ["config", "set", "server.api_key", KEY], env)
         check(r.returncode == 0 and mode(cfgfile) == 0o600, f"config set rewrites 0600 (rc={r.returncode} {r.stderr})")
+        # AUD-01: `config set` must not echo the credential (text, --json, --dry-run), yet must still persist it
+        check(KEY not in r.stdout + r.stderr and "<redacted>" in r.stdout, f"config set text output masks the key ({r.stdout!r})")
+        KEY2 = KEY + "-second"
+        for flags in (["--dry-run"], ["--dry-run", "--json"], [], ["--json"]):
+            r = run(cli, ["config", "set", "server.api_key", KEY2, *flags], env)
+            check(r.returncode == 0, f"config set {flags} rc 0 ({r.stderr})")
+            check(KEY2 not in r.stdout + r.stderr, f"config set {flags} never prints the key")
+            check("<redacted>" in r.stdout, f"config set {flags} shows <redacted>")
+            if "--dry-run" in flags:
+                check(KEY2 not in cfgfile.read_text(), f"config set {flags} does not write the key")
+            else:
+                check(KEY2 in cfgfile.read_text(), "config set persisted the new key in the private file")
+        r = run(cli, ["config", "set", "server.api_key", KEY], env)
+        r = run(cli, ["config", "set", "server.port", "8123", "--json"], env)
+        check(json.loads(r.stdout)["value"] == "8123", "non-secret values are still echoed")
 
         # 3. doctor warns about a loose sensitive file and is quiet when fixed
         os.chmod(cfgfile, 0o644)
