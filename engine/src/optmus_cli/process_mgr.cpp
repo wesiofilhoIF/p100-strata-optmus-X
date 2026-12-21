@@ -8,9 +8,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <dirent.h>
 #include <fcntl.h>
 #include <filesystem>
 #include <sstream>
+#include <sys/file.h>
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
@@ -21,23 +23,115 @@ namespace {
 
 volatile sig_atomic_t g_child_pid = -1;
 
+bool pid_alive(pid_t pid);
+
 void forward_signal_handler(int sig) {
     pid_t p = static_cast<pid_t>(g_child_pid);
     if (p > 1) ::kill(p, sig);
 }
 
+// Identity of a managed process: some argument of its command line must be EXACTLY the signature recorded at launch
+// (the full path of server.py, or of the engine binary) or the recorded engine binary. A bare interpreter name such as
+// "python3" or a matching basename is NOT enough: it would accept any unrelated python process. An empty signature
+// (a state written by something else) never matches.
 bool cmdline_matches_state(const std::vector<std::string>& cmdline, const InstanceState& st) {
     if (cmdline.empty()) return false;
-    const std::string exe_base = std::filesystem::path(st.executable).filename().string();
-    const std::string eng_base = std::filesystem::path(st.engine_bin).filename().string();
     for (const auto& arg : cmdline) {
-        if (!st.signature.empty() && arg.find(st.signature) != std::string::npos) return true;
-        if (!st.executable.empty() && arg == st.executable) return true;
+        if (!st.signature.empty() && arg == st.signature) return true;
         if (!st.engine_bin.empty() && arg == st.engine_bin) return true;
-        if (!exe_base.empty() && std::filesystem::path(arg).filename().string() == exe_base) return true;
-        if (!eng_base.empty() && std::filesystem::path(arg).filename().string() == eng_base) return true;
     }
     return false;
+}
+
+// /proc/<pid>/stat fields after the ')' of comm: state ppid pgrp session ... starttime(22)
+bool read_proc_group_fields(pid_t pid, long long& pgrp, long long& sess, std::string& starttime) {
+    std::string text, err;
+    if (!read_text_file("/proc/" + std::to_string(static_cast<long long>(pid)) + "/stat", text, err)) return false;
+    size_t close_paren = text.rfind(')');
+    if (close_paren == std::string::npos || close_paren + 2 >= text.size()) return false;
+    std::istringstream iss(text.substr(close_paren + 2));
+    std::string tok;
+    std::vector<std::string> f;
+    while (iss >> tok) f.push_back(tok);
+    if (f.size() < 20) return false;
+    pgrp = std::strtoll(f[2].c_str(), nullptr, 10);
+    sess = std::strtoll(f[3].c_str(), nullptr, 10);
+    starttime = f[19];
+    return true;
+}
+
+// Exclusive lock on <state>.lock so two launch/stop operations cannot interleave read-verify-write of instance.json.
+// O_CLOEXEC: the managed child does not keep the lock after exec.
+class StateLock {
+public:
+    StateLock() = default;
+    StateLock(const StateLock&) = delete;
+    StateLock& operator=(const StateLock&) = delete;
+    ~StateLock() { if (fd_ >= 0) ::close(fd_); }
+    bool acquire(const std::string& state_file, std::string& err) {
+        const std::string path = state_file + ".lock";
+        fd_ = ::open(path.c_str(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (fd_ < 0) {
+            err = "cannot open lock file '" + path + "': " + std::strerror(errno);
+            return false;
+        }
+        for (int i = 0; i < 100; ++i) {  // up to ~5 s: another operation is usually brief
+            if (::flock(fd_, LOCK_EX | LOCK_NB) == 0) return true;
+            if (errno != EWOULDBLOCK && errno != EINTR) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        err = "another strata-optmus launch/stop is in progress (lock " + path + ")";
+        ::close(fd_);
+        fd_ = -1;
+        return false;
+    }
+    void release() { if (fd_ >= 0) { ::close(fd_); fd_ = -1; } }
+private:
+    int fd_ = -1;
+};
+
+// True when pid is the leader of a process group AND session that this program created with setsid() for a background
+// launch. Only then is signalling -pid allowed: the group cannot contain anything but the managed tree.
+bool owns_group(const InstanceState& st) {
+    if (st.pgid <= 1 || st.pgid != st.pid) return false;
+    const pid_t pid = static_cast<pid_t>(st.pid);
+    return ::getpgid(pid) == pid && ::getsid(pid) == pid;
+}
+
+bool group_alive(pid_t pgid) {
+    if (pgid <= 1) return false;
+    if (::kill(-pgid, 0) == 0) return true;
+    return errno == EPERM;
+}
+
+// The leader of the group is gone but the group still has live members (typically a strata-optmus-engine whose
+// server.py was killed). They are ours only if: no live process owns the pid number any more (so none of them can be a
+// new group leader that reused it), every live member of group/session pgid started no earlier than the leader, and
+// the leader's pid is not among them. Returns the number of such members, or -1 if any member does not qualify.
+int count_orphans(const InstanceState& st) {
+    if (st.pgid <= 1 || st.starttime_ticks.empty()) return 0;
+    const pid_t pgid = static_cast<pid_t>(st.pgid);
+    if (pid_alive(static_cast<pid_t>(st.pid))) return -1;
+    const unsigned long long leader_start = std::strtoull(st.starttime_ticks.c_str(), nullptr, 10);
+    int n = 0;
+    DIR* d = ::opendir("/proc");
+    if (!d) return -1;
+    while (dirent* e = ::readdir(d)) {
+        char* end = nullptr;
+        const long v = std::strtol(e->d_name, &end, 10);
+        if (!end || *end != '\0' || v <= 1) continue;
+        long long pgrp = 0, sess = 0;
+        std::string start;
+        if (!read_proc_group_fields(static_cast<pid_t>(v), pgrp, sess, start)) continue;
+        if (pgrp != pgid && sess != pgid) continue;
+        if (pgrp != pgid || sess != pgid || v == pgid || std::strtoull(start.c_str(), nullptr, 10) < leader_start) {
+            n = -1;
+            break;
+        }
+        ++n;
+    }
+    ::closedir(d);
+    return n;
 }
 
 bool pid_alive(pid_t pid) {
@@ -118,6 +212,7 @@ std::string serialize_instance_state(const InstanceState& st) {
     JsonBuilder jb;
     jb.begin_object();
     jb.field_int("pid", st.pid);
+    jb.field_int("pgid", st.pgid);
     jb.field_str("starttime_ticks", st.starttime_ticks);
     jb.field_str("mode", st.mode);
     jb.field_str("profile", st.profile);
@@ -140,6 +235,7 @@ bool parse_instance_state(const std::string& json_text, InstanceState& out, std:
     if (!parse_flat_json_object(json_text, obj, err)) return false;
     out = InstanceState{};
     out.pid = obj.get_int("pid", 0);
+    out.pgid = obj.get_int("pgid", 0);
     out.starttime_ticks = obj.get_str("starttime_ticks");
     out.mode = obj.get_str("mode");
     out.profile = obj.get_str("profile");
@@ -180,7 +276,11 @@ VerifyStatus verify_managed_instance(const InstanceState& st, std::string& detai
         detail_out = "cannot read /proc/" + std::to_string(st.pid) + "/stat";
         return VerifyStatus::IdentityMismatch;
     }
-    if (!st.starttime_ticks.empty() && cur_start != st.starttime_ticks) {
+    if (st.starttime_ticks.empty()) {
+        detail_out = "instance state has no starttime_ticks; cannot prove PID " + std::to_string(st.pid) + " is the process we started";
+        return VerifyStatus::IdentityMismatch;
+    }
+    if (cur_start != st.starttime_ticks) {
         detail_out = "PID " + std::to_string(st.pid) + " was reused by another process (starttime mismatch)";
         return VerifyStatus::StalePidReused;
     }
@@ -201,11 +301,26 @@ ExitCode launch_managed(const LaunchSpec& spec,
                         std::string& err) {
     out_state = InstanceState{};
 
+    // Serialize launch/stop on this state file (read-verify-write of instance.json must not interleave).
+    StateLock lock;
+    if (!dry_run) {
+        const std::string sdir = std::filesystem::path(xdg.state_file).parent_path().string();
+        if (!sdir.empty() && !ensure_private_dir(sdir, err)) return ExitCode::RuntimeError;
+        if (!lock.acquire(xdg.state_file, err)) return ExitCode::ProcessStateError;
+    }
+
     // Check existing state first
     InstanceState existing;
     bool existed = false;
     std::string load_err;
-    if (load_instance_state(xdg.state_file, existing, existed, load_err) && existed) {
+    const bool loaded = load_instance_state(xdg.state_file, existing, existed, load_err);
+    if (existed && !loaded) {
+        // A damaged state file could belong to a live instance: do not guess, do not overwrite it.
+        err = "instance state file " + xdg.state_file + " is unreadable or corrupt (" + load_err +
+              "); if no strata-optmus process is running, remove it and launch again";
+        return ExitCode::ProcessStateError;
+    }
+    if (loaded && existed) {
         std::string vdetail;
         VerifyStatus vs = verify_managed_instance(existing, vdetail);
         if (vs == VerifyStatus::RunningVerified) {
@@ -219,6 +334,12 @@ ExitCode launch_managed(const LaunchSpec& spec,
             return ExitCode::ProcessStateError;
         }
         if (!dry_run) {
+            if (existing.pgid > 1 && group_alive(static_cast<pid_t>(existing.pgid))) {
+                err = "the previous instance (PID " + std::to_string(existing.pid) + ") is gone but its process group " +
+                      std::to_string(existing.pgid) + " still has live members (an orphaned engine may hold GPU memory). "
+                      "Run 'strata-optmus stop' to clean it up.";
+                return ExitCode::ProcessStateError;
+            }
             std::string rm_err;
             remove_file_if_exists(xdg.state_file, rm_err);
         }
@@ -266,7 +387,11 @@ ExitCode launch_managed(const LaunchSpec& spec,
     }
     if (pid == 0) {
         if (!foreground) {
-            ::setsid();
+            // New session AND process group led by this child: pgid == pid, so the whole tree can be stopped together.
+            if (::setsid() < 0) {
+                ::dprintf(STDERR_FILENO, "strata-optmus: setsid failed: %s\n", std::strerror(errno));
+                _exit(126);
+            }
             int devnull = ::open("/dev/null", O_RDONLY);
             if (devnull >= 0) {
                 ::dup2(devnull, STDIN_FILENO);
@@ -292,6 +417,15 @@ ExitCode launch_managed(const LaunchSpec& spec,
     InstanceState st;
     st.pid = static_cast<int64_t>(pid);
     st.starttime_ticks = read_proc_starttime(pid);
+    st.pgid = foreground ? 0 : static_cast<int64_t>(pid);
+    if (st.starttime_ticks.empty()) {
+        // Without a start time the instance could never be verified later: do not leave an unmanageable process behind.
+        ::kill(foreground ? pid : -pid, SIGKILL);
+        int wst0 = 0;
+        ::waitpid(pid, &wst0, 0);
+        err = "cannot read the start time of the launched process (/proc/" + std::to_string(static_cast<long long>(pid)) + "/stat)";
+        return ExitCode::RuntimeError;
+    }
     st.mode = spec.mode;
     st.profile = spec.profile;
     st.executable = spec.executable;
@@ -306,13 +440,14 @@ ExitCode launch_managed(const LaunchSpec& spec,
     st.signature = spec.signature;
 
     if (!write_private_file_atomic(xdg.state_file, serialize_instance_state(st), err)) {
-        ::kill(pid, SIGTERM);
+        ::kill(foreground ? pid : -pid, SIGTERM);
         int wst = 0;
         ::waitpid(pid, &wst, 0);
         return ExitCode::RuntimeError;
     }
 
     if (foreground) {
+        lock.release();  // stop must be able to run while a foreground instance is alive
         g_child_pid = pid;
         struct sigaction sa {};
         sa.sa_handler = forward_signal_handler;
@@ -368,9 +503,14 @@ ExitCode stop_managed(const XdgPaths& xdg,
     out_res = StopResult{};
     out_res.dry_run = dry_run;
 
+    StateLock lock;
+    if (!dry_run && file_exists(xdg.state_file) && !lock.acquire(xdg.state_file, err)) return ExitCode::ProcessStateError;
+
     InstanceState st;
     bool existed = false;
     if (!load_instance_state(xdg.state_file, st, existed, err)) {
+        err = "instance state file " + xdg.state_file + " is unreadable or corrupt (" + err +
+              "); no process was signalled. Inspect or remove it manually.";
         return ExitCode::ProcessStateError;
     }
     if (!existed) {
@@ -381,8 +521,49 @@ ExitCode stop_managed(const XdgPaths& xdg,
     out_res.pid = st.pid;
     std::string detail;
     VerifyStatus vs = verify_managed_instance(st, detail);
+    const pid_t pid = static_cast<pid_t>(st.pid);
 
     if (vs == VerifyStatus::NotRunning || vs == VerifyStatus::StalePidReused) {
+        // The leader is gone. Members of its group may survive (an engine whose server.py was killed): they are
+        // cleaned up only when provably ours (count_orphans), never by guessing.
+        const int orphans = (vs == VerifyStatus::NotRunning) ? count_orphans(st) : 0;
+        if (orphans > 0) {
+            if (dry_run) {
+                out_res.message = "dry-run: would terminate " + std::to_string(orphans) + " orphaned process(es) of group " +
+                                  std::to_string(st.pgid);
+                return ExitCode::Ok;
+            }
+            const pid_t g = static_cast<pid_t>(st.pgid);
+            ::kill(-g, SIGTERM);
+            bool gone = false;
+            const auto dl = std::chrono::steady_clock::now() + std::chrono::seconds(std::max(1, timeout_sec));
+            while (std::chrono::steady_clock::now() < dl) {
+                if (!group_alive(g)) { gone = true; break; }
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
+            if (!gone && force && count_orphans(st) > 0) {
+                ::kill(-g, SIGKILL);
+                out_res.used_sigkill = true;
+                for (int i = 0; i < 40 && group_alive(g); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                gone = !group_alive(g);
+            }
+            if (!gone) {
+                err = "orphaned processes of group " + std::to_string(st.pgid) + " did not stop (use --force)";
+                return ExitCode::RuntimeError;
+            }
+            std::string rm_err;
+            remove_file_if_exists(xdg.state_file, rm_err);
+            out_res.stopped = true;
+            out_res.message = "leader already gone; terminated " + std::to_string(orphans) + " orphaned process(es) of group " +
+                              std::to_string(st.pgid);
+            return ExitCode::Ok;
+        }
+        if (orphans < 0 && !dry_run) {
+            out_res.refused = true;
+            err = "the instance leader is gone and group " + std::to_string(st.pgid) +
+                  " contains processes that cannot be proven to be ours; refusing to signal them. Inspect " + xdg.state_file;
+            return ExitCode::ProcessStateError;
+        }
         out_res.stale_cleaned = true;
         out_res.message = (vs == VerifyStatus::StalePidReused)
                               ? ("stale state detected (PID reused by another process); no signal sent" +
@@ -403,14 +584,18 @@ ExitCode stop_managed(const XdgPaths& xdg,
         return ExitCode::ProcessStateError;
     }
 
+    // Verified. Signal the whole group only when we created it (setsid at launch) and the leader is still pid ==
+    // pgid == sid; otherwise (foreground launch) only the verified pid.
+    const bool use_group = owns_group(st);
     if (dry_run) {
-        out_res.message = "dry-run: would send SIGTERM to verified PID " + std::to_string(st.pid) +
-                          " (" + st.executable + ")";
+        out_res.message = std::string("dry-run: would send SIGTERM to verified ") + (use_group ? "process group " : "PID ") +
+                          std::to_string(st.pid) + " (" + st.executable + ")";
         return ExitCode::Ok;
     }
+    const pid_t target = use_group ? -pid : pid;
+    auto stopped_now = [&]() { return use_group ? !group_alive(pid) : !pid_alive(pid); };
 
-    const pid_t pid = static_cast<pid_t>(st.pid);
-    if (::kill(pid, SIGTERM) != 0) {
+    if (::kill(target, SIGTERM) != 0) {
         if (errno == ESRCH) {
             std::string rm_err;
             remove_file_if_exists(xdg.state_file, rm_err);
@@ -418,7 +603,7 @@ ExitCode stop_managed(const XdgPaths& xdg,
             out_res.message = "process exited before SIGTERM; removed stale state file";
             return ExitCode::Ok;
         }
-        err = "failed sending SIGTERM to PID " + std::to_string(st.pid) + ": " + std::strerror(errno);
+        err = "failed sending SIGTERM to " + std::string(use_group ? "process group " : "PID ") + std::to_string(st.pid) + ": " + std::strerror(errno);
         return ExitCode::RuntimeError;
     }
 
@@ -427,8 +612,8 @@ ExitCode stop_managed(const XdgPaths& xdg,
     bool gone = false;
     while (std::chrono::steady_clock::now() < deadline) {
         int wst = 0;
-        ::waitpid(pid, &wst, WNOHANG);
-        if (!pid_alive(pid)) {
+        ::waitpid(pid, &wst, WNOHANG);  // reaps the leader when it is our child; harmless otherwise
+        if (stopped_now()) {
             gone = true;
             break;
         }
@@ -436,15 +621,23 @@ ExitCode stop_managed(const XdgPaths& xdg,
     }
 
     if (!gone && force) {
-        // Re-verify starttime before SIGKILL to prevent killing a reused PID.
+        // Re-verify identity right before SIGKILL: the leader must still be the process we started (starttime), and a
+        // group is only signalled while its leader still owns it.
         const std::string cur_start = read_proc_starttime(pid);
-        if (!st.starttime_ticks.empty() && cur_start == st.starttime_ticks) {
-            ::kill(pid, SIGKILL);
+        const bool leader_ok = !st.starttime_ticks.empty() && cur_start == st.starttime_ticks;
+        const bool leader_gone_group_ours = cur_start.empty() && use_group && count_orphans(st) >= 0;
+        if (leader_ok || leader_gone_group_ours) {
+            if (use_group && leader_ok && !owns_group(st)) {
+                out_res.refused = true;
+                err = "process group ownership changed before SIGKILL; refusing to kill";
+                return ExitCode::ProcessStateError;
+            }
+            ::kill(target, SIGKILL);
             out_res.used_sigkill = true;
             for (int i = 0; i < 40; ++i) {
                 int wst = 0;
                 ::waitpid(pid, &wst, WNOHANG);
-                if (!pid_alive(pid)) {
+                if (stopped_now()) {
                     gone = true;
                     break;
                 }
@@ -466,9 +659,8 @@ ExitCode stop_managed(const XdgPaths& xdg,
     std::string rm_err;
     remove_file_if_exists(xdg.state_file, rm_err);
     out_res.stopped = true;
-    out_res.message = out_res.used_sigkill
-                          ? ("stopped PID " + std::to_string(st.pid) + " with SIGKILL")
-                          : ("stopped PID " + std::to_string(st.pid) + " cleanly");
+    out_res.message = std::string("stopped ") + (use_group ? "process group " : "PID ") + std::to_string(st.pid) +
+                      (out_res.used_sigkill ? " with SIGKILL" : " cleanly");
     return ExitCode::Ok;
 }
 

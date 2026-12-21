@@ -522,7 +522,7 @@ bool build_launch_spec(const Config& base_cfg,
             spec.argv.push_back(cfg.model.model_name);
         }
         for (const auto& extra : overrides.extra_args) spec.argv.push_back(extra);
-        spec.signature = basename_of(paths.nemochonk_bin);
+        spec.signature = paths.nemochonk_bin;
         out_spec = spec;
         return true;
     }
@@ -600,7 +600,7 @@ bool build_launch_spec(const Config& base_cfg,
         spec.executable = paths.engine_bin;
         spec.argv.push_back(paths.engine_bin);
         for (const auto& a : engine_args) spec.argv.push_back(a);
-        spec.signature = basename_of(paths.engine_bin);
+        spec.signature = paths.engine_bin;
         out_spec = spec;
         return true;
     }
@@ -659,7 +659,7 @@ bool build_launch_spec(const Config& base_cfg,
         spec.argv.push_back("--gpu");
         spec.argv.push_back(cfg.hardware.gpu);
     }
-    spec.signature = basename_of(paths.server_script);
+    spec.signature = paths.server_script;
 
     out_spec = spec;
     return true;

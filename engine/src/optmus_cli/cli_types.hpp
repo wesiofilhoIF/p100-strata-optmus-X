@@ -291,6 +291,8 @@ struct LaunchSpec {
 
 struct InstanceState {
     int64_t pid = 0;
+    // Process group created for a background launch (setsid): equal to pid, 0 for a foreground launch (no group of our own).
+    int64_t pgid = 0;
     std::string starttime_ticks;
     std::string mode;
     std::string profile;

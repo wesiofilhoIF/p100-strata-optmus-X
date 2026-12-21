@@ -184,6 +184,11 @@ if(STRATA_BUILD_OPTMUS_CLI)
           COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/optmus_cli/test_optmus_security.py"
                   "$<TARGET_FILE:strata-optmus>")
       endif()
+      if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/optmus_cli/test_optmus_process.py")
+        add_test(NAME strata_optmus_process_test
+          COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/optmus_cli/test_optmus_process.py"
+                  "$<TARGET_FILE:strata-optmus>")
+      endif()
       if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/optmus_cli/test_pkgbuild.py")
         add_test(NAME strata_optmus_pkgbuild_test
           COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/optmus_cli/test_pkgbuild.py"

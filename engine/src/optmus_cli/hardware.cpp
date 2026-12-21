@@ -235,6 +235,7 @@ bool run_command_ex(const CommandSpec& spec, CommandResult& res) {
     }
     if (pid == 0) {
         ::close(pipefd[0]);
+        ::setpgid(0, 0);  // own process group: a timeout can then take down the whole tree, not only the direct child
         int devnull = ::open("/dev/null", O_RDWR);
         if (devnull >= 0) {
             ::dup2(devnull, STDIN_FILENO);
@@ -253,6 +254,7 @@ bool run_command_ex(const CommandSpec& spec, CommandResult& res) {
         _exit(127);
     }
 
+    ::setpgid(pid, pid);  // also from the parent: closes the race with the child's own call
     ::close(pipefd[1]);
     int flags = ::fcntl(pipefd[0], F_GETFL, 0);
     if (flags >= 0) ::fcntl(pipefd[0], F_SETFL, flags | O_NONBLOCK);
@@ -303,7 +305,11 @@ bool run_command_ex(const CommandSpec& spec, CommandResult& res) {
     }
     ::close(pipefd[0]);
 
-    if (res.timed_out) ::kill(pid, SIGKILL);
+    if (res.timed_out) {
+        // pid is the leader of a group we created just above (pgid == pid): kill the group, then make sure of the leader.
+        if (::getpgid(pid) == pid) ::kill(-pid, SIGKILL);
+        ::kill(pid, SIGKILL);
+    }
 
     int status = 0;
     struct rusage ru {};
