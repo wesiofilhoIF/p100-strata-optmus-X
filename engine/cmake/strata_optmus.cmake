@@ -198,6 +198,10 @@ if(STRATA_BUILD_OPTMUS_CLI)
         add_test(NAME strata_optmus_parity_matrix_test
           COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/optmus_cli/test_p100_parity_matrix.py"
                   "${_optmus_repo_root}")
+        add_test(NAME strata_optmus_parity_matrix_nonumpy_test
+          COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/optmus_cli/test_p100_parity_matrix.py"
+                  "${_optmus_repo_root}")
+        set_tests_properties(strata_optmus_parity_matrix_nonumpy_test PROPERTIES ENVIRONMENT "P100_PARITY_NO_NUMPY=1")
       endif()
     endif()
   endif()

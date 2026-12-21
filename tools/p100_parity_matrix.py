@@ -17,9 +17,23 @@ What is compared, kept apart on purpose:
            hardware: calibrate it from the ``baseline_repeat`` case and a reference run on the P100 before
            trusting a PASS. Bitwise-equal baselines are expected from ``--deterministic``.
   logs     Free-form stdout/stderr. Never compared (they carry timings and paths). They are only scanned for
-           NaN/Inf words, which fail the case.
+           NaN/Inf words, which fail the case. File names and paths ("/models/nan-model/x.gguf") are not words.
   errors   Exit status, timeout and the tail of stderr/stdout of a failing case are preserved in the report.
   perf     prefill/decode tok/s parsed from the engine's output. Informational only; never a pass/fail input.
+
+Logits formats (the engines differ; the matrix says which one it got and never invents the rest):
+
+  generate  ``--dump-logits F``: header + one row per position (the non-native paths). A NATIVE PACK (IQ3_XXS
+            ``--native``) leaves that file at 0 bytes because it never reaches the per-token dump site. The matrix
+            therefore also sets ``STRATA_DUMP_FIRST_LOGITS=<file>`` (one raw float32 row, no header: the logits of
+            the first verify window), which a native pack does write. Whichever file has data is compared.
+  q36       ``--logits-format q36``: ``--dump-full-logits F`` (raw float32, ``--max-new`` rows, no header).
+  none      an engine that writes neither: tokens are still compared; the report says "LOGITS NOT VERIFIED". It is
+            never a logits PASS. ``--require-logits`` turns that into a failure.
+
+Logit files are streamed row by row (memory is O(n_vocab), not O(file)); sizes are validated against the header and
+``--max-logits-bytes`` before anything is read. An argmax change fails the case (``--allow-argmax-flip`` records it as
+a warning instead) because a tolerance on raw logits must not hide a different greedy token.
 
 ``baseline_repeat`` runs the clean baseline a second time and compares it with the first: if that case is not
 bit-identical the matrix is measuring noise, not the switches.
@@ -84,13 +98,29 @@ CASES: list[tuple[str, dict[str, str], str]] = [
 ]
 
 CASE_MAP = {name: (env, desc) for name, env, desc in CASES}
-NONFINITE_WORD_RE = re.compile(r"(?<![A-Za-z0-9_])(?:nan|[-+]?inf|[-+]?infinity)(?![A-Za-z0-9_])", re.IGNORECASE)
-OUTPUT_LINE_RE = re.compile(r"^\s*(?:output\s*:|gen\s*:)\s*(.*)$", re.MULTILINE)
+# NaN/Inf as a standalone word. Anything glued to a path or file name ('/', '\\', '-', '_', '.', alphanumerics on either
+# side) is not a numeric report ("/models/nan-model/q.gguf", "inf.log", "nan.gguf").
+NONFINITE_WORD_RE = re.compile(
+    r"(?<![\w/\\.\-])(?:nan|[-+]?inf(?:inity)?)(?![\w/\\\-])(?!\.\w)", re.IGNORECASE)
+OUTPUT_LINE_RE = re.compile(r"^[ \t]*(?:output|gen)[ \t]*:[ \t]*(.*?)\r?$", re.MULTILINE)
+_NUM = r"([0-9]+(?:\.[0-9]+)?)"
 PERF_RE = {
-    "decode_tps": re.compile(r"^\s*decode\b.*?->\s*([0-9.]+)\s*tok/s", re.MULTILINE),
-    "prefill_tps": re.compile(r"^\s*prefill\b.*?->\s*([0-9.]+)\s*tok/s", re.MULTILINE),
+    "decode_tps": re.compile(r"^[ \t]*decode[ \t]+\d+[ \t]+tokens[ \t]+in[ \t]+[0-9.]+[ \t]+ms[ \t]+->[ \t]*" + _NUM + r"[ \t]*tok/s", re.MULTILINE),
+    "prefill_tps": re.compile(r"^[ \t]*prefill[ \t]+\d+[ \t]+tokens[ \t]+in[ \t]+[0-9.]+[ \t]+ms[ \t]+->[ \t]*" + _NUM + r"[ \t]*tok/s", re.MULTILINE),
 }
+# Qwen3.6 / Qwen4 engine summary lines (stderr), both shapes it prints:
+#   strata-q36: prompt N tokens in X ms (Y tok/s), M generated in Z ms (W tok/s)
+#   strata-q36: prompt N tokens in X ms, M generated in Z ms (W tok/s), MTP d drafts: ...
+Q36_PLAIN_RE = re.compile(r"^[ \t]*strata-q36: prompt (\d+) tokens in " + _NUM + r" ms \(" + _NUM + r" tok/s\), (\d+) generated in "
+                          + _NUM + r" ms \(" + _NUM + r" tok/s\)", re.MULTILINE)
+Q36_MTP_RE = re.compile(r"^[ \t]*strata-q36: prompt (\d+) tokens in " + _NUM + r" ms, (\d+) generated in " + _NUM + r" ms \("
+                        + _NUM + r" tok/s\), MTP", re.MULTILINE)
+UNSUPPORTED_FLAG_RE = re.compile(r"unknown (?:option|argument|flag)|unrecognized|unrecognised|invalid option|usage:|unexpected argument",
+                                 re.IGNORECASE)
 TAIL_BYTES = 1500
+MAX_VOCAB = 1 << 22          # 4,194,304 columns: far above any real vocabulary, far below a corrupt header
+MAX_ROWS = 1 << 24
+DEFAULT_MAX_LOGITS_BYTES = 4 << 30
 
 
 def sha256_text(text: str) -> str:
@@ -98,65 +128,121 @@ def sha256_text(text: str) -> str:
 
 
 def parse_generated_tokens(stdout: str) -> list[int] | None:
-    """Token ids from the engine's ``output  :`` (or ``gen:``) line; None when the line is absent or malformed."""
-    m = OUTPUT_LINE_RE.search(stdout)
-    if m is None:
-        return None
-    body = m.group(1).strip()
-    if not body:
-        return []
-    try:
-        return [int(t) for t in body.split()]
-    except ValueError:
-        return None
+    """Token ids from the engine's ``output  :`` (or ``gen:``) line; None when no line parses as a list of ids.
+
+    The LAST well-formed line wins, so a diagnostic such as ``output: written to x.log`` is skipped instead of
+    hiding the real token line (or being mistaken for it)."""
+    found: list[int] | None = None
+    for m in OUTPUT_LINE_RE.finditer(stdout):
+        body = m.group(1).strip()
+        if not body:
+            found = [] if found is None else found
+            continue
+        try:
+            found = [int(t) for t in body.split()]
+        except ValueError:
+            continue
+    return found
 
 
 def parse_perf(text: str) -> dict[str, float]:
     perf: dict[str, float] = {}
+
+    def put(key: str, raw: str) -> None:
+        try:
+            v = float(raw)
+        except ValueError:
+            return
+        if math.isfinite(v):
+            perf[key] = v
+
     for key, rx in PERF_RE.items():
-        m = rx.search(text)
-        if m:
+        ms = list(rx.finditer(text))
+        if ms:
+            put(key, ms[-1].group(1))
+    m = None
+    for m in Q36_PLAIN_RE.finditer(text):
+        pass
+    if m is not None:
+        put("prefill_tps", m.group(3)); put("decode_tps", m.group(6))
+    else:
+        for m in Q36_MTP_RE.finditer(text):
+            pass
+        if m is not None:
+            put("decode_tps", m.group(5))
             try:
-                v = float(m.group(1))
+                n, ms_ = float(m.group(1)), float(m.group(2))
+                if ms_ > 0:
+                    put("prefill_tps", repr(n / (ms_ / 1000.0)))
             except ValueError:
-                continue
-            if math.isfinite(v):
-                perf[key] = v
+                pass
     return perf
 
 
-class LogitsDump:
-    def __init__(self, n_vocab: int, n_rows: int, values: "array.array[float]") -> None:
-        self.n_vocab = n_vocab
-        self.n_rows = n_rows
-        self.values = values
-
-    def has_nonfinite(self) -> bool:
-        return any(not math.isfinite(v) for v in self.values)
-
-    def row(self, r: int) -> "array.array[float]":
-        return self.values[r * self.n_vocab:(r + 1) * self.n_vocab]
+class LogitsUnavailable(Exception):
+    """The engine wrote no logits in this format (empty or missing file). Not an error of the case by itself."""
 
 
-def parse_logits_file(path: Path) -> LogitsDump:
-    """Parse the engine's binary ``--dump-logits`` file: int32 n_vocab, int32 n_rows, then n_rows*n_vocab float32."""
-    data = path.read_bytes()
-    if len(data) < 8:
-        raise ValueError(f"logits file too short ({len(data)} bytes)")
-    n_vocab, n_rows = struct.unpack("<ii", data[:8])
-    if n_vocab <= 0 or n_rows < 0:
-        raise ValueError(f"bad logits header n_vocab={n_vocab} n_rows={n_rows}")
-    expected = 8 + 4 * n_vocab * n_rows
-    if len(data) != expected:
-        raise ValueError(f"logits file size {len(data)} != header-implied {expected} (n_vocab={n_vocab}, n_rows={n_rows})")
-    vals = array.array("f")
-    vals.frombytes(data[8:])
+class LogitsSource:
+    """A validated logits file read lazily, one row at a time."""
+
+    def __init__(self, path: Path, kind: str, n_vocab: int, n_rows: int, offset: int) -> None:
+        self.path, self.kind, self.n_vocab, self.n_rows, self.offset = path, kind, n_vocab, n_rows, offset
+
+    def rows(self):
+        with open(self.path, "rb") as fh:
+            fh.seek(self.offset)
+            width = 4 * self.n_vocab
+            for _ in range(self.n_rows):
+                buf = fh.read(width)
+                if len(buf) != width:
+                    raise ValueError(f"logits file {self.path.name} truncated while reading")
+                yield buf
+
+
+def open_logits(path: Path, kind: str, max_bytes: int, expect_rows: int | None = None) -> LogitsSource:
+    """Validate a logits file WITHOUT reading it. kind: 'dump' (int32 n_vocab, int32 n_rows, rows), 'first' (one raw row),
+    'q36' (``expect_rows`` raw rows). Raises LogitsUnavailable for missing/empty files, ValueError for malformed ones."""
+    try:
+        size = path.stat().st_size
+    except FileNotFoundError:
+        raise LogitsUnavailable("no file written")
+    if size == 0:
+        raise LogitsUnavailable("empty file (0 bytes)")
+    if size > max_bytes:
+        raise ValueError(f"logits file is {size} bytes, over --max-logits-bytes {max_bytes}")
+    if kind == "dump":
+        if size < 8:
+            raise ValueError(f"logits file too short ({size} bytes)")
+        with open(path, "rb") as fh:
+            n_vocab, n_rows = struct.unpack("<ii", fh.read(8))
+        if not (0 < n_vocab <= MAX_VOCAB) or not (0 <= n_rows <= MAX_ROWS):
+            raise ValueError(f"bad logits header n_vocab={n_vocab} n_rows={n_rows}")
+        expected = 8 + 4 * n_vocab * n_rows
+        if size != expected:
+            raise ValueError(f"logits file size {size} != header-implied {expected} (n_vocab={n_vocab}, n_rows={n_rows})")
+        return LogitsSource(path, kind, n_vocab, n_rows, 8)
+    if size % 4:
+        raise ValueError(f"raw logits file size {size} is not a multiple of 4")
+    floats = size // 4
+    rows = 1 if kind == "first" else (expect_rows or 0)
+    if rows <= 0 or floats % rows:
+        raise ValueError(f"raw logits file holds {floats} floats, not divisible into {rows} row(s)")
+    n_vocab = floats // rows
+    if not (0 < n_vocab <= MAX_VOCAB):
+        raise ValueError(f"implied n_vocab {n_vocab} out of range")
+    return LogitsSource(path, kind, n_vocab, rows, 0)
+
+
+def _to_array(buf: bytes) -> "array.array[float]":
+    a = array.array("f")
+    a.frombytes(buf)
     if sys.byteorder != "little":
-        vals.byteswap()
-    return LogitsDump(n_vocab, n_rows, vals)
+        a.byteswap()
+    return a
 
 
-def argmax(row: "array.array[float]") -> int:
+def _argmax(row: "array.array[float]") -> int:
     best, bi = -math.inf, 0
     for i, v in enumerate(row):
         if v > best:
@@ -164,25 +250,59 @@ def argmax(row: "array.array[float]") -> int:
     return bi
 
 
-def compare_logits(base: LogitsDump, cand: LogitsDump) -> dict:
-    """Numeric comparison. Raises nothing; shape problems come back as ``error``."""
+try:  # optional accelerator; the stdlib path below is the reference and gives the same numbers
+    if os.environ.get("P100_PARITY_NO_NUMPY"):
+        raise ImportError("numpy disabled by P100_PARITY_NO_NUMPY (tests the stdlib path)")
+    import numpy as _np
+except ImportError:
+    _np = None
+
+
+def row_nonfinite(buf: bytes) -> bool:
+    if _np is not None:
+        return bool(not _np.isfinite(_np.frombuffer(buf, dtype="<f4")).all())
+    return any(not math.isfinite(v) for v in _to_array(buf))
+
+
+def scan_nonfinite(src: LogitsSource) -> bool:
+    return any(row_nonfinite(b) for b in src.rows())
+
+
+def _row_stats(bb: bytes, cb: bytes) -> tuple[float, bool]:
+    """(max abs diff over finite diffs, argmax differs)."""
+    if _np is not None:
+        b = _np.frombuffer(bb, dtype="<f4"); c = _np.frombuffer(cb, dtype="<f4")
+        d = _np.abs(b.astype("f8") - c.astype("f8"))
+        d = d[~_np.isnan(d)]
+        return (float(d.max()) if d.size else 0.0), bool(int(_np.argmax(b)) != int(_np.argmax(c)))
+    ba, ca = _to_array(bb), _to_array(cb)
+    md = 0.0
+    for x, y in zip(ba, ca):
+        d = abs(x - y)
+        if d > md:
+            md = d
+    return md, _argmax(ba) != _argmax(ca)
+
+
+def compare_logits(base: LogitsSource, cand: LogitsSource) -> dict:
+    """Streaming numeric comparison. Shape/kind problems come back as ``error``."""
+    if base.kind != cand.kind:
+        return {"error": f"logits format differs: baseline={base.kind} vs case={cand.kind}"}
     if (base.n_vocab, base.n_rows) != (cand.n_vocab, cand.n_rows):
         return {"error": f"shape mismatch: baseline={base.n_rows}x{base.n_vocab} vs case={cand.n_rows}x{cand.n_vocab}"}
     max_diff = 0.0
-    argmax_mismatch = 0
-    first_argmax_row = None
-    for r in range(base.n_rows):
-        br, cr = base.row(r), cand.row(r)
-        for bv, cv in zip(br, cr):
-            d = abs(bv - cv)
-            if d > max_diff:
-                max_diff = d
-        if argmax(br) != argmax(cr):
-            argmax_mismatch += 1
-            if first_argmax_row is None:
-                first_argmax_row = r
-    return {"max_abs_diff": max_diff, "argmax_mismatch_rows": argmax_mismatch, "first_argmax_mismatch_row": first_argmax_row,
-            "rows": base.n_rows}
+    mismatch = 0
+    first = None
+    for r, (bb, cb) in enumerate(zip(base.rows(), cand.rows())):
+        d, flip = _row_stats(bb, cb)
+        if d > max_diff:
+            max_diff = d
+        if flip:
+            mismatch += 1
+            if first is None:
+                first = r
+    return {"max_abs_diff": max_diff, "argmax_mismatch_rows": mismatch, "first_argmax_mismatch_row": first,
+            "rows": base.n_rows, "format": base.kind}
 
 
 def compare_tokens(base: list[int], cand: list[int]) -> tuple[bool, int | None]:
@@ -213,6 +333,9 @@ def render_markdown(report: dict) -> str:
         f"- Dry run: `{report['dry_run']}`",
         f"- Logit tolerance (absolute, uncalibrated placeholder): `{report['logit_tol']}`",
         "- Tokens are compared exactly; logs are never compared; perf columns are informational only.",
+        f"- Logits: **{'VERIFIED' if report.get('logits_verified') else ('NOT VERIFIED' if report.get('logits_requested') else 'not requested')}**"
+        f" ({report.get('logits_cases_compared', 0)} case(s) compared, format `{report.get('logits_format') or '-'}`)",
+        *[f"  - limitation: {x}" for x in report.get("logits_limitations", [])],
         "",
         "| Case | Status | Tokens == baseline | First token divergence | Max abs logit diff | Argmax-mismatch rows | Non-finite | decode tok/s (info) | Elapsed (s) | Notes |",
         "|---|---|---|---:|---:|---:|---|---:|---:|---|",
@@ -223,7 +346,8 @@ def render_markdown(report: dict) -> str:
         tk = r.get("tokens") or {}
         lines.append(
             f"| `{r['name']}` | **{r['status']}** | {tk.get('match', '-')} | {tk.get('first_divergence', '-') if tk.get('first_divergence') is not None else '-'} | "
-            f"{fmt_num(lg.get('max_abs_diff'))} | {lg.get('argmax_mismatch_rows', '-')} | {r['nonfinite']} | "
+            f"{fmt_num(lg.get('max_abs_diff')) if 'max_abs_diff' in lg else ('n/a' if r.get('logits_status') in ('unavailable', 'invalid') else '-')} | "
+            f"{lg.get('argmax_mismatch_rows', '-')} | {r['nonfinite']} | "
             f"{fmt_num(perf.get('decode_tps'), '.2f')} | {r['elapsed_s']:.3f} | {'; '.join(r['reasons']) or r['note']} |"
         )
     return "\n".join(lines) + "\n"
@@ -253,7 +377,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-context", type=int, default=4096, help="Context size per case")
     ap.add_argument("--kv", default="int8", help="KV cache type (int8, q4_0, fp16, k8v4, fp8)")
     ap.add_argument("--cases", default="", help="Comma-separated subset of cases (always includes baseline)")
-    ap.add_argument("--dump-logits", action="store_true", help="Pass --dump-logits and compare the binary logits dumps")
+    ap.add_argument("--dump-logits", action="store_true", help="Request logits dumps and compare them (see 'Logits formats' in the docstring)")
+    ap.add_argument("--logits-format", choices=("generate", "q36"), default="generate",
+                    help="Which engine's dump to request: generate (--dump-logits + STRATA_DUMP_FIRST_LOGITS) or q36 (--dump-full-logits)")
+    ap.add_argument("--require-logits", action="store_true", help="Fail a case whose logits could not be compared (default: report the limitation)")
+    ap.add_argument("--allow-argmax-flip", action="store_true", help="Record argmax changes as a warning instead of failing the case")
+    ap.add_argument("--max-logits-bytes", type=int, default=DEFAULT_MAX_LOGITS_BYTES, help="Refuse logits files larger than this (default 4 GiB)")
     ap.add_argument("--logit-tol", type=float, default=1e-2, help="Max absolute logit diff allowed vs baseline (uncalibrated default)")
     ap.add_argument("--timeout", type=int, default=180, help="Per-case timeout in seconds")
     ap.add_argument("--dry-run", action="store_true", help="Print matrix plan without executing engine")
@@ -269,8 +398,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{name:20s}  {env_str}  -- {desc}")
         return 0
 
-    if args.max_new < 1 or args.timeout < 1 or not math.isfinite(args.logit_tol) or args.logit_tol < 0:
-        print("error: --max-new/--timeout must be >= 1 and --logit-tol a finite non-negative number", file=sys.stderr)
+    if args.max_new < 1 or args.timeout < 1 or args.max_logits_bytes < 16 or not math.isfinite(args.logit_tol) or args.logit_tol < 0:
+        print("error: --max-new/--timeout must be >= 1, --max-logits-bytes >= 16 and --logit-tol a finite non-negative number", file=sys.stderr)
         return 2
     if not re.fullmatch(r"\s*\d+(\s*,\s*\d+)*\s*", args.tokens):
         print("error: --tokens must be a comma-separated list of non-negative integers", file=sys.stderr)
@@ -290,7 +419,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         selected = [name for name, _, _ in CASES]
 
-    base_env = {k: v for k, v in os.environ.items() if k not in P100_ENV_KEYS}
+    base_env = {k: v for k, v in os.environ.items() if k not in P100_ENV_KEYS and k != "STRATA_DUMP_FIRST_LOGITS"}
 
     def build_cmd(logits_file: Path | None) -> list[str]:
         cmd = [
@@ -306,7 +435,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.model:
             cmd.extend(["--native", args.model])
         if logits_file is not None:
-            cmd.extend(["--dump-logits", str(logits_file)])
+            cmd.extend(["--dump-full-logits" if args.logits_format == "q36" else "--dump-logits", str(logits_file)])
         cmd.extend(extra_args)
         return cmd
 
@@ -320,7 +449,7 @@ def main(argv: list[str] | None = None) -> int:
             results.append(res)
     else:
         baseline_tokens: list[int] | None = None
-        baseline_logits: LogitsDump | None = None
+        baseline_logits: LogitsSource | None = None
         with tempfile.TemporaryDirectory(prefix="p100-parity-") as td:
             tmpdir = Path(td)
             for name in selected:
@@ -328,15 +457,30 @@ def main(argv: list[str] | None = None) -> int:
                 case_env = dict(base_env)
                 case_env.update(env_overrides)
                 logits_path = (tmpdir / f"{name}.logits") if args.dump_logits else None
+                first_path = (tmpdir / f"{name}.first-logits") if (args.dump_logits and args.logits_format == "generate") else None
+                if first_path is not None:
+                    # a native pack never writes the per-position dump; it does write this one (first verify window)
+                    case_env["STRATA_DUMP_FIRST_LOGITS"] = str(first_path)
                 cmd = build_cmd(logits_path)
                 res = blank_result(name, env_overrides, cmd, desc)
                 results.append(res)
                 is_base = name == "baseline"
 
+                def run_engine(c: list[str]) -> "subprocess.CompletedProcess[str]":
+                    return subprocess.run(c, env=case_env, text=True, capture_output=True, timeout=args.timeout, errors="replace")
+
                 t0 = time.monotonic()
                 try:
-                    proc = subprocess.run(cmd, env=case_env, text=True, capture_output=True, timeout=args.timeout,
-                                          errors="replace")
+                    proc = run_engine(cmd)
+                    if (logits_path is not None and proc.returncode != 0
+                            and UNSUPPORTED_FLAG_RE.search((proc.stderr or "") + (proc.stdout or ""))):
+                        # the engine does not know the logits flag: keep the token comparison, say so, never fake logits
+                        res["logits_unsupported_by_engine"] = tail(proc.stderr or proc.stdout or "")
+                        logits_path = first_path = None
+                        case_env.pop("STRATA_DUMP_FIRST_LOGITS", None)
+                        cmd = build_cmd(None)
+                        res["argv"] = cmd
+                        proc = run_engine(cmd)
                 except FileNotFoundError:
                     res.update(status="ERROR", exit_code=127, elapsed_s=round(time.monotonic() - t0, 4),
                                note=f"engine not found: {args.engine}", reasons=["engine not found"])
@@ -352,7 +496,7 @@ def main(argv: list[str] | None = None) -> int:
                 res["elapsed_s"] = round(time.monotonic() - t0, 4)
                 res["exit_code"] = proc.returncode
                 out_text, err_text = proc.stdout or "", proc.stderr or ""
-                res["perf"] = parse_perf(out_text) or parse_perf(err_text)
+                res["perf"] = parse_perf(out_text + "\n" + err_text)
                 reasons: list[str] = []
 
                 if proc.returncode != 0:
@@ -372,29 +516,61 @@ def main(argv: list[str] | None = None) -> int:
                     res["tokens_sha256"] = sha256_text(" ".join(map(str, toks)))
 
                 # --- NaN/Inf: logits file and any NaN/Inf word in the logs
-                if NONFINITE_WORD_RE.search(out_text) or NONFINITE_WORD_RE.search(err_text):
+                scrub = [x for x in {args.model, args.engine, str(tmpdir), *extra_args} if x and len(x) > 2]
+
+                def scrubbed(t: str) -> str:
+                    for x in scrub:
+                        t = t.replace(x, " ")
+                    return t
+
+                if NONFINITE_WORD_RE.search(scrubbed(out_text)) or NONFINITE_WORD_RE.search(scrubbed(err_text)):
                     res["log_nonfinite"] = True
                     res["nonfinite"] = True
                     reasons.append("NaN/Inf reported in engine output")
 
-                cand_logits: LogitsDump | None = None
+                cand_logits: LogitsSource | None = None
+                logits_note = ""
+                res["logits_status"] = "not_requested" if not args.dump_logits else "unavailable"
                 if logits_path is not None and proc.returncode == 0:
-                    if not logits_path.exists():
-                        reasons.append("missing logits dump")
-                    else:
+                    attempts = ([("q36", logits_path)] if args.logits_format == "q36"
+                                else [("dump", logits_path), ("first", first_path)])
+                    notes: list[str] = []
+                    for kind, fpath in attempts:
+                        if fpath is None:
+                            continue
                         try:
-                            cand_logits = parse_logits_file(logits_path)
-                            if cand_logits.has_nonfinite():
+                            cand_logits = open_logits(fpath, kind, args.max_logits_bytes, args.max_new if kind == "q36" else None)
+                            break
+                        except LogitsUnavailable as exc:
+                            notes.append(f"{kind}: {exc}")
+                        except ValueError as exc:
+                            reasons.append(f"invalid logits dump: {exc}")
+                            res["logits_status"] = "invalid"
+                            break
+                    if cand_logits is not None:
+                        try:
+                            if scan_nonfinite(cand_logits):
                                 res["nonfinite"] = True
                                 reasons.append("non-finite value in logits")
                         except ValueError as exc:
                             reasons.append(f"invalid logits dump: {exc}")
+                            res["logits_status"] = "invalid"
+                            cand_logits = None
+                    elif res["logits_status"] != "invalid":
+                        logits_note = ("the engine wrote no logits (" + "; ".join(notes) + "); a native pack never reaches the "
+                                       "per-position dump and only writes STRATA_DUMP_FIRST_LOGITS on its verify path")
+                elif args.dump_logits and "logits_unsupported_by_engine" in res:
+                    logits_note = "the engine rejected the logits flag; tokens compared without logits"
+                res["logits_note"] = logits_note
 
                 # --- comparison against the baseline
                 if is_base:
                     if not reasons and toks:
                         baseline_tokens, baseline_logits = toks, cand_logits
                         res["note"] = "baseline reference"
+                        if cand_logits is not None:
+                            res["logits_status"] = "reference"
+                            res["logits"] = {"format": cand_logits.kind, "rows": cand_logits.n_rows, "n_vocab": cand_logits.n_vocab}
                     else:
                         baseline_tokens = None
                 else:
@@ -410,22 +586,48 @@ def main(argv: list[str] | None = None) -> int:
                         if not match:
                             reasons.append(f"generated tokens diverge from baseline at position {first}")
                     if baseline_logits is not None and cand_logits is not None:
-                        cmp = compare_logits(baseline_logits, cand_logits)
+                        try:
+                            cmp = compare_logits(baseline_logits, cand_logits)
+                        except ValueError as exc:
+                            cmp = {"error": f"invalid logits dump: {exc}"}
                         if "error" in cmp:
                             reasons.append(cmp["error"])
+                            res["logits_status"] = "invalid"
                         else:
                             res["logits"] = cmp
+                            res["logits_status"] = "compared"
                             if cmp["max_abs_diff"] > args.logit_tol:
                                 reasons.append(f"max abs logit diff {cmp['max_abs_diff']:.6g} > tol {args.logit_tol}")
-                    elif args.dump_logits and baseline_logits is None and not reasons:
-                        reasons.append("baseline has no logits to compare")
+                            if cmp["argmax_mismatch_rows"] > 0:
+                                msg = (f"argmax changed in {cmp['argmax_mismatch_rows']} row(s), first at row "
+                                       f"{cmp['first_argmax_mismatch_row']} (a tolerance on raw logits must not hide a different greedy token)")
+                                if args.allow_argmax_flip:
+                                    res.setdefault("warnings", []).append(msg)
+                                else:
+                                    reasons.append(msg)
+                    elif args.dump_logits and res["logits_status"] != "invalid":
+                        res["logits_status"] = "unavailable"
+                        if not res["logits_note"]:
+                            res["logits_note"] = "the baseline wrote no comparable logits" if baseline_logits is None else res["logits_note"]
+                        if args.require_logits:
+                            reasons.append("logits required but not available: " + (res["logits_note"] or "see logits_note"))
+
+                if is_base and args.require_logits and args.dump_logits and cand_logits is None and res["logits_status"] != "invalid":
+                    reasons.append("logits required but not available: " + (res["logits_note"] or "see logits_note"))
 
                 res["reasons"] = reasons
                 if reasons:
                     res["status"] = "FAIL"
 
     any_fail = any(r["status"] in ("FAIL", "ERROR", "TIMEOUT") for r in results)
+    compared = [r for r in results if r.get("logits_status") == "compared"]
+    limitations = sorted({r["logits_note"] for r in results if r.get("logits_note")})
     report = {
+        "logits_requested": bool(args.dump_logits),
+        "logits_format": args.logits_format if args.dump_logits else None,
+        "logits_verified": bool(compared) and not any(r.get("logits_status") in ("unavailable", "invalid") for r in results if r["status"] != "SKIP"),
+        "logits_cases_compared": len(compared),
+        "logits_limitations": limitations,
         "engine": args.engine,
         "model": args.model,
         "dry_run": args.dry_run,

@@ -8,6 +8,7 @@ treat log differences as numerical divergence.
 from __future__ import annotations
 
 import json
+import os
 import stat
 import struct
 import subprocess
@@ -44,8 +45,13 @@ if mode == "crash":
     sys.stderr.write("CUDA error: out of memory (stub)\n"); sys.exit(9)
 if mode == "hang":
     time.sleep(60)
+if mode == "nologits" and ("--dump-logits" in a or "--dump-full-logits" in a):
+    sys.stderr.write("error: unknown option --dump-logits\nusage: engine [options]\n"); sys.exit(2)
 # logs vary run to run: pid and clock must never matter
 print("log: pid=%d t=%.6f loading..." % (os.getpid(), time.time()))
+if mode == "pathnan":   # AUD-08: file names that contain the words nan / inf are not numeric reports
+    print("model: /models/nan-model/qwen4-inf.gguf  (loaded from nan.gguf, see inf.log)")
+    print("output: written to /tmp/out-nan.txt")
 tokens = [11, 22, 33, 44]
 logits = [[0.1, 0.2, 0.9], [0.3, 0.8, 0.1]]
 if impl == "hfma2":
@@ -67,6 +73,37 @@ else:
     print("output  : " + " ".join(map(str, tokens)))
 print("decode                   4 tokens in 100.0 ms  ->  40.00 tok/s")
 lf = val("--dump-logits")
+ff = os.environ.get("STRATA_DUMP_FIRST_LOGITS")
+if mode == "native":
+    # a native pack: --dump-logits is opened and left EMPTY; the first-row env file carries one raw row
+    if lf:
+        open(lf, "wb").close()
+    if ff:
+        with open(ff, "wb") as fh:
+            fh.write(struct.pack("<%df" % len(logits[0]), *logits[0]))
+    lf = None
+if mode == "q36":
+    q = val("--dump-full-logits")
+    print("gen: " + " ".join(map(str, tokens)))
+    sys.stderr.write("strata-q36: prompt 4 tokens in 20.0 ms (200.0 tok/s), 4 generated in 100.0 ms (40.0 tok/s)\n")
+    if q:
+        with open(q, "wb") as fh:
+            for r in (logits * 2)[:4]:
+                fh.write(struct.pack("<%df" % len(r), *r))
+    sys.exit(0)
+if mode == "bighdr" and lf:
+    with open(lf, "wb") as fh:
+        fh.write(struct.pack("<ii", 2**31 - 1, 2**31 - 1))
+    lf = None
+big = os.environ.get("STUB_BIG")
+if big and lf:
+    n_vocab, n_rows = (int(x) for x in big.split("x"))
+    row = struct.pack("<%df" % n_vocab, *([0.5] * n_vocab))
+    with open(lf, "wb") as fh:
+        fh.write(struct.pack("<ii", n_vocab, n_rows))
+        for _ in range(n_rows):
+            fh.write(row)
+    lf = None
 if lf:
     rows, cols = len(logits), len(logits[0])
     with open(lf, "wb") as fh:
@@ -106,6 +143,8 @@ def main() -> int:
         stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
         dump = tmp / "env.jsonl"
         base_env = {"PATH": "/usr/bin:/bin", "STUB_DUMP": str(dump)}
+        if os.environ.get("P100_PARITY_NO_NUMPY"):
+            base_env["P100_PARITY_NO_NUMPY"] = "1"   # exercise the stdlib (no numpy) code path
 
         def case(name: str, extra: list[str] | None = None, env: dict[str, str] | None = None) -> tuple[subprocess.CompletedProcess[str], dict]:
             p = run(script, ["--engine", str(stub), "--cases", name, "--json", *(extra or [])], env or base_env)
@@ -146,6 +185,11 @@ def main() -> int:
         p, rep = case("hgemm_sm60", ["--dump-logits", "--logit-tol", "10"])
         r = rep["results"][1]
         check(r["logits"]["argmax_mismatch_rows"] == 1 and r["logits"]["first_argmax_mismatch_row"] == 1, "argmax mismatch reported")
+        check(p.returncode == 1 and r["status"] == "FAIL" and "argmax changed" in " ".join(r["reasons"]),
+              "AUD-08: an argmax change fails even though the diff is inside the tolerance")
+        p, rep = case("hgemm_sm60", ["--dump-logits", "--logit-tol", "10", "--allow-argmax-flip"])
+        r = rep["results"][1]
+        check(p.returncode == 0 and r["status"] == "PASS" and r["warnings"], "--allow-argmax-flip records a warning instead")
 
         # 6. NaN in logits fails; NaN/Inf word in a log fails; shape mismatch fails; truncated dump fails.
         p, rep = case("half2_prefill", ["--dump-logits"])
@@ -175,6 +219,65 @@ def main() -> int:
         # 9. Determinism case passes against an identical baseline.
         p, rep = case("baseline_repeat", ["--dump-logits", "--logit-tol", "0"])
         check(p.returncode == 0 and rep["results"][1]["logits"]["max_abs_diff"] == 0.0, "baseline_repeat bit-identical with tol 0")
+
+        # 10. AUD-08: path-like names containing nan/inf are not a numeric report; real words still are (test 6)
+        p, rep = case("iq_xmad", ["--model", "/models/nan-model/qwen4-inf.gguf"], {**base_env, "STUB_MODE": "pathnan"})
+        check(p.returncode == 0 and all(not r["log_nonfinite"] for r in rep["results"]), f"no false NaN/Inf from file names ({p.stdout[:300]})")
+        check(rep["results"][0]["tokens"]["generated"] == [11, 22, 33, 44], "diagnostic 'output: written to' line does not hide the token line")
+
+        # 11. AUD-02: native pack. --dump-logits stays empty; the first-row dump is compared instead; nothing is faked.
+        p, rep = case("iq_xmad,gr_q8_sm60", ["--dump-logits", "--logit-tol", "0.001"], {**base_env, "STUB_MODE": "native"})
+        check(p.returncode == 0 and rep["logits_verified"] is True, f"native pack: first-row logits compared ({p.stdout[:400]})")
+        g = next(r for r in rep["results"] if r["name"] == "gr_q8_sm60")
+        check(g["logits"]["format"] == "first" and g["logits"]["rows"] == 1 and abs(g["logits"]["max_abs_diff"] - 0.0005) < 1e-6,
+              "first-row dump compared (1 row)")
+        p, rep = case("iq_hfma2", ["--dump-logits"], {**base_env, "STUB_MODE": "native"})
+        check(p.returncode == 1 and rep["results"][1]["tokens"]["match"] is False, "token drift still fails on a native pack")
+
+        # 12. AUD-02: engine with no logits at all (flag rejected): tokens still compared, logits NOT claimed as verified.
+        p, rep = case("iq_xmad,iq_hfma2", ["--dump-logits"], {**base_env, "STUB_MODE": "nologits"})
+        check(rep["logits_verified"] is False and rep["logits_requested"] is True, "no logits -> logits_verified false")
+        check(rep["results"][0]["status"] == "PASS" and "logits_unsupported_by_engine" in rep["results"][0],
+              "baseline not discarded when the engine rejects the logits flag")
+        hf = next(r for r in rep["results"] if r["name"] == "iq_hfma2")
+        check(hf["tokens"]["match"] is False and hf["status"] == "FAIL", "token comparison still runs without logits")
+        xm = next(r for r in rep["results"] if r["name"] == "iq_xmad")
+        check(xm["status"] == "PASS" and xm["logits_status"] == "unavailable" and xm["logits"] is None, "the case is not a logits PASS")
+        check("NOT VERIFIED" in subprocess.run([sys.executable, str(script), "--engine", str(stub), "--cases", "iq_xmad", "--dump-logits"],
+                                               text=True, capture_output=True, env={**base_env, "STUB_MODE": "nologits"}).stdout,
+              "markdown says LOGITS NOT VERIFIED")
+        p, rep = case("iq_xmad", ["--dump-logits", "--require-logits"], {**base_env, "STUB_MODE": "nologits"})
+        check(p.returncode == 1 and "logits required" in " ".join(rep["results"][0]["reasons"]), "--require-logits turns it into a failure")
+        # a native-pack-like empty dump with no first-row file either: explicit limitation, no silent skip of the matrix
+        p, rep = case("iq_xmad", ["--dump-logits"], {**base_env, "STUB_MODE": "notokens"})
+        check(rep["results"][0]["status"] == "FAIL", "unrelated failure still fails")
+
+        # 13. AUD-02/08: Qwen3.6 engine: gen: line, --dump-full-logits raw rows, strata-q36 perf line
+        p, rep = case("iq_xmad", ["--dump-logits", "--logits-format", "q36", "--max-new", "4"], {**base_env, "STUB_MODE": "q36"})
+        check(p.returncode == 0 and rep["logits_verified"] is True, f"q36 raw logits compared ({p.stdout[:300]})")
+        r0 = rep["results"][0]
+        check(r0["perf"]["decode_tps"] == 40.0 and r0["perf"]["prefill_tps"] == 200.0, "q36 perf line parsed")
+        check(r0["tokens"]["generated"] == [11, 22, 33, 44], "q36 'gen:' tokens parsed")
+        check(rep["results"][1]["logits"]["format"] == "q36" and rep["results"][1]["logits"]["rows"] == 4, "q36 rows inferred from --max-new")
+
+        # 14. AUD-08: absurd header is rejected before anything is read/allocated
+        p, rep = case("iq_xmad", ["--dump-logits"], {**base_env, "STUB_MODE": "bighdr"})
+        check(p.returncode == 1 and "invalid logits dump" in " ".join(rep["results"][0]["reasons"]), "corrupt header rejected")
+        p, rep = case("iq_xmad", ["--dump-logits", "--max-logits-bytes", "1000"], {**base_env, "STUB_BIG": "400x10"})
+        check(p.returncode == 1 and "max-logits-bytes" in " ".join(rep["results"][0]["reasons"]), "--max-logits-bytes enforced from the file size")
+
+        # 15. AUD-08: dumps are streamed. Two ~144 MB dumps under a 300 MB data-segment limit would not fit if read whole.
+        import resource
+
+        def limit():
+            resource.setrlimit(resource.RLIMIT_DATA, (300 << 20, 300 << 20))
+
+        sp = subprocess.run([sys.executable, str(script), "--engine", str(stub), "--cases", "iq_xmad", "--dump-logits", "--json",
+                             "--max-logits-bytes", str(1 << 30)],
+                            text=True, capture_output=True, env={**base_env, "STUB_BIG": "40000x900", "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"}, preexec_fn=limit)
+        check(sp.returncode == 0, f"streaming comparison within a 300 MB data limit (rc={sp.returncode} err={sp.stderr[-300:]})")
+        srep = json.loads(sp.stdout)
+        check(srep["results"][1]["logits"]["rows"] == 900 and srep["results"][1]["logits"]["max_abs_diff"] == 0.0, "big dump compared in full")
 
     print("strata_optmus_parity_matrix_test: ALL PASSED")
     return 0
