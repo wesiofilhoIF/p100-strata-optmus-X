@@ -9,8 +9,10 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <initializer_list>
 #include <iomanip>
 #include <sstream>
+#include <vector>
 #include <unistd.h>
 
 namespace strata::optmus {
@@ -155,12 +157,49 @@ bool validate_engine_token_args(const std::vector<std::string>& args, int64_t co
 
 }  // namespace
 
+// Whether an environment variable / option NAME denotes a credential (its value must not be echoed or persisted).
+// Rules are word-based, not a blunt substring match, so technical counters such as STRATA_PREFILL_YIELD_TOKENS or
+// STRATA_SELECT_ALT_MIN_TOKENS are not hidden while credentials still are:
+//   - unambiguous words anywhere: SECRET(S), PASSWORD, PASSWD, PASSPHRASE, CREDENTIAL(S), BEARER, AUTHORIZATION, APIKEY
+//   - word AUTH on its own (STRATA_AUTH, STRATA_AUTH_HEADER)
+//   - API/ACCESS/PRIVATE/SECRET/SIGNING/ENCRYPTION/MASTER/AUTH followed by KEY
+//   - TOKEN (singular) as the LAST word (STRATA_HF_TOKEN; but not PER_TOKEN/ONE_TOKEN/MAX_TOKEN) or after ACCESS/AUTH/API/BEARER/SESSION/REFRESH/ID/SECRET/BOT
+// TOKENS (plural) and TOKEN followed by a qualifier (TOKEN_BUDGET, TOKEN_COUNT) are not credentials.
 bool is_secret_name(const std::string& name) {
-    static const char* kWords[] = {"API_KEY", "APIKEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD"};
     std::string up;
-    for (char c : name) up += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-    for (const char* w : kWords) {
+    for (char c : name) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        up += (u == '-' || u == '.') ? '_' : static_cast<char>(std::toupper(u));
+    }
+    static const char* kSubstr[] = {"SECRET", "PASSWORD", "PASSWD", "PASSPHRASE", "CREDENTIAL", "BEARER", "AUTHORIZATION", "APIKEY"};
+    for (const char* w : kSubstr) {
         if (up.find(w) != std::string::npos) return true;
+    }
+    std::vector<std::string> words;
+    size_t b = 0;
+    while (b <= up.size()) {
+        size_t e = up.find('_', b);
+        if (e == std::string::npos) e = up.size();
+        if (e > b) words.push_back(up.substr(b, e - b));
+        b = e + 1;
+    }
+    auto is_in = [](const std::string& w, std::initializer_list<const char*> set) {
+        for (const char* x : set) if (w == x) return true;
+        return false;
+    };
+    for (size_t i = 0; i < words.size(); ++i) {
+        const std::string& w = words[i];
+        const std::string* prev = i > 0 ? &words[i - 1] : nullptr;
+        if (w == "AUTH") return true;
+        if (w == "KEY" && prev && is_in(*prev, {"API", "ACCESS", "PRIVATE", "SECRET", "SIGNING", "ENCRYPTION", "MASTER", "AUTH"})) return true;
+        if (w == "TOKEN") {
+            if (i + 1 == words.size()) {
+                // "per token", "one token", "max token" describe a unit of text, not a credential
+                if (prev && is_in(*prev, {"PER", "EACH", "ONE", "MAX", "MIN", "NUM", "N"})) continue;
+                return true;
+            }
+            if (prev && is_in(*prev, {"ACCESS", "AUTH", "API", "BEARER", "SESSION", "REFRESH", "ID", "SECRET", "BOT"})) return true;
+        }
     }
     return false;
 }

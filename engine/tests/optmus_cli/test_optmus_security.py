@@ -150,7 +150,8 @@ def main() -> int:
         INHERITED = "sk-inherited-from-shell-9876543210"
         base_nokey = base[:base.index("--api-key")] + ["--allow-root"]
         dump.unlink()
-        env_inh = {**env, "STRATA_API_KEY": INHERITED, "STRATA_FOO_TOKEN": INHERITED, "STRATA_IQ_SM60_IMPL": "hfma2"}
+        env_inh = {**env, "STRATA_API_KEY": INHERITED, "STRATA_FOO_TOKEN": INHERITED, "STRATA_IQ_SM60_IMPL": "hfma2",
+                   "STRATA_AUTH_TOKEN": INHERITED, "STRATA_BEARER": INHERITED, "STRATA_PREFILL_YIELD_TOKENS": "1024"}
         r = run(cli, [*base_nokey, "--json"], env_inh)
         check(r.returncode == 0, f"launch with an inherited key rc 0 ({r.stderr} {r.stdout[:200]})")
         for _ in range(50):
@@ -163,9 +164,15 @@ def main() -> int:
         check("STRATA_API_KEY" not in rc_text and "STRATA_FOO_TOKEN" not in rc_text,
               "runconfig.json does not even name the inherited secret variables")
         check("STRATA_IQ_SM60_IMPL" in rc_text, "ordinary STRATA_* switches are still recorded (no over-filtering)")
+        # AUD-06: a technical *_TOKENS counter is not a credential and must stay in the reproducible record
+        check('"STRATA_PREFILL_YIELD_TOKENS"' in rc_text and "1024" in rc_text, "STRATA_PREFILL_YIELD_TOKENS is recorded in runconfig.json")
+        check("STRATA_AUTH_TOKEN" not in rc_text and "STRATA_BEARER" not in rc_text, "auth/bearer credentials are not recorded")
         check(INHERITED not in r.stdout + r.stderr, "launch --json does not print the inherited key")
+        run(cli, ["stop", "--json"], env)   # a live instance would make the dry-run fail early and prove nothing
         r = run(cli, [*base_nokey, "--dry-run", "--json"], env_inh)
+        check(r.returncode == 0 and '"dry_run":true' in r.stdout, f"dry-run with an inherited key succeeds (rc={r.returncode} {r.stderr[:200]})")
         check(INHERITED not in r.stdout + r.stderr, "dry-run does not print the inherited key")
+        check("STRATA_PREFILL_YIELD_TOKENS" in r.stdout and "1024" in r.stdout, "dry-run shows STRATA_PREFILL_YIELD_TOKENS=1024 (not redacted)")
         run(cli, ["stop", "--json"], env)
 
         # 6. an old, world-readable log is tightened on the next launch, and a symlinked log is refused

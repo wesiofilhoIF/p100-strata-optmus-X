@@ -403,6 +403,19 @@ void test_bench_helpers() {
               q.prefill_tps == 200.0 && q.decode_tps == 40.0 && q.decode_tokens == 4,
           "qwen3.6 summary line parsed");
 
+    {   // AUD-06: credential names are redacted, technical *_TOKENS counters are not
+        for (const char* n : {"STRATA_API_KEY", "STRATA_APIKEY", "strata_api_key", "STRATA_FOO_TOKEN", "STRATA_HF_TOKEN", "STRATA_ACCESS_TOKEN",
+                              "STRATA_AUTH_TOKEN", "STRATA_BEARER", "STRATA_BEARER_TOKEN", "STRATA_AUTH", "STRATA_SECRET", "STRATA_CLIENT_SECRET",
+                              "STRATA_DB_PASSWORD", "STRATA_PASSWD", "STRATA_CREDENTIALS", "STRATA_PRIVATE_KEY", "STRATA_SESSION_TOKEN",
+                              "STRATA_API_KEY_FILE", "--api-key", "--api-token", "--access-token", "STRATA_AUTHORIZATION"})
+            check(is_secret_name(n), (std::string("secret name redacted: ") + n).c_str());
+        for (const char* n : {"STRATA_PREFILL_YIELD_TOKENS", "STRATA_PREFILL_YIELD_TOKENS_EXACT", "STRATA_SELECT_ALT_MIN_TOKENS",
+                              "STRATA_PREFILL_LM_TOKENS", "STRATA_GREEN_PREFILL_MIN_TOKENS", "STRATA_ONE_TOKEN_COMMIT",
+                              "STRATA_INDEXER_PER_TOKEN", "STRATA_ROUTE_PER_TOKEN", "STRATA_TOKEN_BUDGET", "STRATA_AUTHOR_NOTE",
+                              "STRATA_IQ_SM60_IMPL", "STRATA_KEYFRAME_INTERVAL", "STRATA_MONKEY_PATCH", "STRATA_P100_PREFILL_FAST", "--tokens", "--max-tokens"})
+            check(!is_secret_name(n), (std::string("technical name kept visible: ") + n).c_str());
+    }
+
     {   // AUD-04: diagnostics that start with the same word must not hide the real metric lines
         EngineMetrics d;
         check(parse_engine_metrics("prefill: half2 experts active (sm_60)\n"
