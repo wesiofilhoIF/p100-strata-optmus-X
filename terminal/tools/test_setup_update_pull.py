@@ -33,6 +33,10 @@ def git(cwd: Path, *args) -> str:
 @unittest.skipUnless(GIT, "git is not installed")
 class UpdatePull(unittest.TestCase):
     def setUp(self):
+        # git's messages are matched in English below: pin the locale so a Portuguese or other system does not change them
+        locale = mock.patch.dict(os.environ, {"LC_ALL": "C", "LANGUAGE": "C"})
+        locale.start()
+        self.addCleanup(locale.stop)
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.origin = self.tmp / "origin"

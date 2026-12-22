@@ -6167,12 +6167,16 @@ def rocm_clang(root: Path) -> Path:
     return root / "llvm" / "bin" / "clang++"
 
 
+# where a system ROCm is looked for when ROCM_PATH is not set (a constant so the tests can point it at an empty folder)
+SYSTEM_ROCM_DEFAULT = "/opt/rocm"
+
+
 def rocm_root(archs):
     """ROCm for compiling and running the HIP engine for `archs` (one arch or a list: the cards of a layer split):
     (root, library folders).  A system ROCm 7 with hipcc, hipBLAS and the HIP development files (#446), else AMD's
     TheRock wheels (rocm_wanted: a version per card family, from the family's index) installed into .venv."""
     archs = [archs] if isinstance(archs, str) else list(archs)
-    sysroot = Path(os.environ.get("ROCM_PATH") or "/opt/rocm")
+    sysroot = Path(os.environ.get("ROCM_PATH") or SYSTEM_ROCM_DEFAULT)
     for prefix in rocm_prefixes(sysroot):              # #6376: a distro splits hipcc, libraries and headers
         libs = rocm_hipblas_dirs(prefix)
         if not ((prefix / "bin" / "hipcc").exists() and libs):

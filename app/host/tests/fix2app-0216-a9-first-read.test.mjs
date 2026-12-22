@@ -7,6 +7,8 @@ import './helpers/isolate-profile.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 
 const read = p => readFileSync(new URL(p, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const LANGS = ['en', 'zh', 'ja', 'de', 'es', 'ru', 'pt', 'ko', 'fr', 'he'];
@@ -43,7 +45,7 @@ test('a read that has started is joined by the page, not repeated (the host answ
     async installedModels() { calls++; await new Promise(r => setTimeout(r, 80)); return { install_dir: '/none', models: [] }; },
     async engine() { return { usable: false }; },
   };
-  const native = createNativeControl({ control, directory: process.env.TEMP + '/strata-a9-' + process.pid, spawnProcess: () => { throw new Error('no process'); }, fetcher: async () => Response.json({}), requests: () => [] });
+  const native = createNativeControl({ control, directory: join(tmpdir(), 'strata-a9-' + process.pid), spawnProcess: () => { throw new Error('no process'); }, fetcher: async () => Response.json({}), requests: () => [] });
   try {
     const first = native.refresh(false), second = native.refresh(false);
     await Promise.allSettled([first, second]);
