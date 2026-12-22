@@ -259,8 +259,9 @@ class TheMove(Fixture):
         self.assertLess(lines.index(f"Preparing the model for the faster engine (one time, about {M.minutes('Compact')} min)"), min(i for i, l in enumerate(lines) if "now runs on the faster engine" in l))
 
     def test_pictures_stay_on_with_the_reader_of_the_engine_and_the_1024_budget(self):
+        # a 24 GB card: the GPU reader (vision_reader.default_mode, #10504: discrete cards under 23 GB get the CPU reader)
         with declares(*TIER_ENGINE), self.fake_prepare():
-            res = self.move()
+            res = self.move(vram_gib=24.0)
         self.assertTrue(res["moved"], res)
         out = self.read()
         mp = F.main_paths(self.folder, "Compact")
