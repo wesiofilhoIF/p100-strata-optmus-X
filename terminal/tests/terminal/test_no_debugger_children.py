@@ -163,6 +163,7 @@ class EntryPointsSetItForEveryChild(unittest.TestCase):
 STRATA_PROGRAMS = {
     "serve/server.py": 8,              # the engine, the picture reader (env from child_env / vision_env), the strata-device probe, before_load commands, Muse and shape --export-tokenizer (quiet_crash_env);
                                        # ldd on the HIP engine (which rocBLAS it loads: rocblas_library_dir, read-only, nothing of ours)
+    "strata_control/engine_update.py": 1,   # re-runs `strata.py update` of the Control it just installed (env = the running entry point's, which carries GGML_NO_BACKTRACE; 0.2.38)
     "serve/server_parts/engines.py": 2,   # (moved out of serve/server.py unchanged, file split)
     "serve/images.py": 1,              # sd-cli (image_env)
     "serve/lifeline.py": 4,            # the wrapper every child goes through (ps, a watcher); no program of ours of its own
