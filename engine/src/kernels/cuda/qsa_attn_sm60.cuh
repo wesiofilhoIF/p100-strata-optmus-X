@@ -17,6 +17,7 @@
 #if !defined(__HIPCC__)
 
 #include "strata/kernels/qsa_decode_attn.hpp"
+#include "strata/kernels/kv_q4.hpp"
 #include "strata/kernels/kv_q8.hpp"
 
 #include <cuda_fp16.h>
@@ -55,6 +56,16 @@ __device__ __forceinline__ void s8x4_to_h2(uint32_t u, __half2& lo, __half2& hi)
     hi = __hadd2(*reinterpret_cast<const __half2*>(&b), bias);
 }
 
+// 4 unsigned 4-bit nibbles in bytes [0..3] (values 0..15) -> two __half2 in [-8.0, +7.0] via 0x6400 | q - 1032.0h.
+__device__ __forceinline__ void u4x4_to_h2(uint32_t nibs, __half2& lo, __half2& hi) {
+    uint32_t a, b;
+    asm("prmt.b32 %0, %1, %2, 0x5150;" : "=r"(a) : "r"(nibs), "r"(0x64006400u));
+    asm("prmt.b32 %0, %1, %2, 0x5352;" : "=r"(b) : "r"(nibs), "r"(0x64006400u));
+    const __half2 bias = __halves2half2(__ushort_as_half(0xE408), __ushort_as_half(0xE408)); // -1032.0h
+    lo = __hadd2(*reinterpret_cast<const __half2*>(&a), bias);
+    hi = __hadd2(*reinterpret_cast<const __half2*>(&b), bias);
+}
+
 // 8-head reduce-scatter across 16 lanes (half-warp, 7 shuffles).
 // Output: lanes (2*h, 2*h+1) hold the full 16-lane sum for head h = lane16 >> 1.
 __device__ __forceinline__ float reduce8_16(float p0, float p1, float p2, float p3,
@@ -73,7 +84,7 @@ __device__ __forceinline__ float reduce8_16(float p0, float p1, float p2, float 
     return s;
 }
 
-template <int TILE_C>
+template <int TILE_C, bool V_Q4 = false>
 __global__ void __launch_bounds__(128, 6)
 attn_split_q8_sm60_kernel(const float* __restrict__ q, QsaAttnPools p,
                           const int32_t* __restrict__ ids, const int32_t* __restrict__ step,
@@ -338,13 +349,7 @@ attn_split_q8_sm60_kernel(const float* __restrict__ q, QsaAttnPools p,
             tacc[h][0] = z2; tacc[h][1] = z2; tacc[h][2] = z2; tacc[h][3] = z2;
         }
 
-        auto fold_v8 = [&](int c, uint2 vraw, uint16_t vsc_b) {
-            __half2 vh0, vh1, vh2, vh3;
-            s8x4_to_h2(vraw.x, vh0, vh1);
-            s8x4_to_h2(vraw.y, vh2, vh3);
-            const __half2 sc2 = __half2half2(__ushort_as_half(vsc_b));
-            vh0 = __hmul2(vh0, sc2); vh1 = __hmul2(vh1, sc2);
-            vh2 = __hmul2(vh2, sc2); vh3 = __hmul2(vh3, sc2);
+        auto fold_v_h2 = [&](int c, __half2 vh0, __half2 vh1, __half2 vh2, __half2 vh3) {
             const uint4 p0 = *reinterpret_cast<const uint4*>(&sm.spt_dup[c][0]);
             const uint4 p1 = *reinterpret_cast<const uint4*>(&sm.spt_dup[c][4]);
             const __half2* ph0 = reinterpret_cast<const __half2*>(&p0);
@@ -367,32 +372,68 @@ attn_split_q8_sm60_kernel(const float* __restrict__ q, QsaAttnPools p,
             }
         };
 
-        int c = warp;
-        for (; c + 12 < n_here; c += 16) {
-            const int r0 = srow[c], r1 = srow[c + 4], r2 = srow[c + 8], r3 = srow[c + 12];
-            if ((r0 | r1 | r2 | r3) >= 0) {
-                const uint2 vr0 = v8[(long long) r0 * 32 + lane];
-                const uint2 vr1 = v8[(long long) r1 * 32 + lane];
-                const uint2 vr2 = v8[(long long) r2 * 32 + lane];
-                const uint2 vr3 = v8[(long long) r3 * 32 + lane];
-                const uint16_t s0 = p.v_scale[(long long) r0 * 4 + v_grp];
-                const uint16_t s1 = p.v_scale[(long long) r1 * 4 + v_grp];
-                const uint16_t s2 = p.v_scale[(long long) r2 * 4 + v_grp];
-                const uint16_t s3 = p.v_scale[(long long) r3 * 4 + v_grp];
-                fold_v8(c,      vr0, s0);
-                fold_v8(c + 4,  vr1, s1);
-                fold_v8(c + 8,  vr2, s2);
-                fold_v8(c + 12, vr3, s3);
-            } else {
-                if (r0 >= 0) fold_v8(c,      v8[(long long) r0 * 32 + lane], p.v_scale[(long long) r0 * 4 + v_grp]);
-                if (r1 >= 0) fold_v8(c + 4,  v8[(long long) r1 * 32 + lane], p.v_scale[(long long) r1 * 4 + v_grp]);
-                if (r2 >= 0) fold_v8(c + 8,  v8[(long long) r2 * 32 + lane], p.v_scale[(long long) r2 * 4 + v_grp]);
-                if (r3 >= 0) fold_v8(c + 12, v8[(long long) r3 * 32 + lane], p.v_scale[(long long) r3 * 4 + v_grp]);
+        if constexpr (!V_Q4) {
+            auto fold_v8 = [&](int c, uint2 vraw, uint16_t vsc_b) {
+                __half2 vh0, vh1, vh2, vh3;
+                s8x4_to_h2(vraw.x, vh0, vh1);
+                s8x4_to_h2(vraw.y, vh2, vh3);
+                const __half2 sc2 = __half2half2(__ushort_as_half(vsc_b));
+                fold_v_h2(c, __hmul2(vh0, sc2), __hmul2(vh1, sc2), __hmul2(vh2, sc2), __hmul2(vh3, sc2));
+            };
+
+            int c = warp;
+            for (; c + 12 < n_here; c += 16) {
+                const int r0 = srow[c], r1 = srow[c + 4], r2 = srow[c + 8], r3 = srow[c + 12];
+                if ((r0 | r1 | r2 | r3) >= 0) {
+                    const uint2 vr0 = v8[(long long) r0 * 32 + lane];
+                    const uint2 vr1 = v8[(long long) r1 * 32 + lane];
+                    const uint2 vr2 = v8[(long long) r2 * 32 + lane];
+                    const uint2 vr3 = v8[(long long) r3 * 32 + lane];
+                    const uint16_t s0 = p.v_scale[(long long) r0 * 4 + v_grp];
+                    const uint16_t s1 = p.v_scale[(long long) r1 * 4 + v_grp];
+                    const uint16_t s2 = p.v_scale[(long long) r2 * 4 + v_grp];
+                    const uint16_t s3 = p.v_scale[(long long) r3 * 4 + v_grp];
+                    fold_v8(c,      vr0, s0);
+                    fold_v8(c + 4,  vr1, s1);
+                    fold_v8(c + 8,  vr2, s2);
+                    fold_v8(c + 12, vr3, s3);
+                } else {
+                    if (r0 >= 0) fold_v8(c,      v8[(long long) r0 * 32 + lane], p.v_scale[(long long) r0 * 4 + v_grp]);
+                    if (r1 >= 0) fold_v8(c + 4,  v8[(long long) r1 * 32 + lane], p.v_scale[(long long) r1 * 4 + v_grp]);
+                    if (r2 >= 0) fold_v8(c + 8,  v8[(long long) r2 * 32 + lane], p.v_scale[(long long) r2 * 4 + v_grp]);
+                    if (r3 >= 0) fold_v8(c + 12, v8[(long long) r3 * 32 + lane], p.v_scale[(long long) r3 * 4 + v_grp]);
+                }
             }
-        }
-        for (; c < n_here; c += 4) {
-            const int r0 = srow[c];
-            if (r0 >= 0) fold_v8(c, v8[(long long) r0 * 32 + lane], p.v_scale[(long long) r0 * 4 + v_grp]);
+            for (; c < n_here; c += 4) {
+                const int r0 = srow[c];
+                if (r0 >= 0) fold_v8(c, v8[(long long) r0 * 32 + lane], p.v_scale[(long long) r0 * 4 + v_grp]);
+            }
+        } else {
+            // Hybrid K8V4: rotated q4_0 V (144 B/row = 8 x 18B block_q4_0). 2-byte aligned loads via uint16_t.
+            constexpr int kQ4RowBytes = (kHD / QK4_0) * (int) sizeof(block_q4_0);
+            const int b = lane >> 2;
+            const int sub = lane & 3;
+            const int qs_off = (sub & 1) ? 8 : 0;
+            const int nib_sh = (sub >= 2) ? 4 : 0;
+            auto fold_v4 = [&](int c, int r) {
+                const uint8_t* blk_p = p.v_q4 + (long long) r * kQ4RowBytes + b * (int) sizeof(block_q4_0);
+                const uint16_t* u16p = reinterpret_cast<const uint16_t*>(blk_p);
+                const uint16_t d_bits = __ldg(u16p);
+                const uint16_t* qp = reinterpret_cast<const uint16_t*>(blk_p + 2 + qs_off);
+                const uint32_t w0 = (uint32_t) __ldg(qp)     | ((uint32_t) __ldg(qp + 1) << 16);
+                const uint32_t w1 = (uint32_t) __ldg(qp + 2) | ((uint32_t) __ldg(qp + 3) << 16);
+                const uint32_t n0 = (w0 >> nib_sh) & 0x0F0F0F0Fu;
+                const uint32_t n1 = (w1 >> nib_sh) & 0x0F0F0F0Fu;
+                __half2 vh0, vh1, vh2, vh3;
+                u4x4_to_h2(n0, vh0, vh1);
+                u4x4_to_h2(n1, vh2, vh3);
+                const __half2 sc2 = __half2half2(__ushort_as_half(d_bits));
+                fold_v_h2(c, __hmul2(vh0, sc2), __hmul2(vh1, sc2), __hmul2(vh2, sc2), __hmul2(vh3, sc2));
+            };
+            for (int c = warp; c < n_here; c += 4) {
+                const int r0 = srow[c];
+                if (r0 >= 0) fold_v4(c, r0);
+            }
         }
 
         // Reduce 4 warps into FP32 out_acc[kG], 2 heads at a time
@@ -504,27 +545,41 @@ inline bool sm60_hfma2_attn_enabled() {
         return v != nullptr && v[0] == '1';
     }();
     if (!env_on) return false;
+    static int ok_dev[64] = {}; // 0 unknown, 1 no, 2 yes
     int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess) { cudaGetLastError(); return false; }
-    if (dev < 0 || dev >= 64) return false;
-    // the compute capability once per device (and thread: thread_local, no shared state), not on every decode step
-    static thread_local signed char p100[64] = {};   // 0 not asked, 1 not cc 6.0, 2 cc 6.0
-    if (p100[dev] == 0) {
-        int major = 0, minor = 0;
-        if (cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess ||
-            cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev) != cudaSuccess) {
-            cudaGetLastError();
-            return false;   // not remembered: asked again next time
-        }
-        p100[dev] = major == 6 && minor == 0 ? 2 : 1;
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) {
+        cudaGetLastError();
+        return false;
     }
-    return p100[dev] == 2;
+    if (ok_dev[dev] == 0) {
+        int maj = 0, mnr = 0;
+        const bool ok = cudaDeviceGetAttribute(&maj, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
+                        cudaDeviceGetAttribute(&mnr, cudaDevAttrComputeCapabilityMinor, dev) == cudaSuccess;
+        if (!ok) cudaGetLastError();
+        ok_dev[dev] = (ok && (maj > 6 || (maj == 6 && mnr == 0))) ? 2 : 1; // GP100 sm_60 (native HFMA2) or >= sm_70
+        if (ok_dev[dev] == 2) {
+            static bool printed = false;
+            if (!printed) {
+                printed = true;
+                std::fprintf(stderr, "strata attn: Pascal GP100 HFMA2 FlashDecoding int8 active (STRATA_ATTN_SM60_HFMA2=1)\n");
+            }
+        }
+    }
+    return ok_dev[dev] == 2;
+}
+
+inline bool sm60_hfma2_hybrid_enabled() {
+    static const bool env_on = [] {
+        const char* v = std::getenv("STRATA_ATTN_SM60_HYBRID");
+        return v != nullptr && v[0] == '1';
+    }();
+    return env_on && sm60_hfma2_attn_enabled();
 }
 
 inline void launch_sm60_hfma2_batch(const float* q, const QsaAttnPools& pools,
                                     const int32_t* ids, const int32_t* steps,
                                     int64_t cap, const QsaShapes& s, float* scratch,
-                                    float* attn, int64_t n_q, cudaStream_t st) {
+                                    float* attn, int64_t n_q, cudaStream_t st, bool v_q4 = false) {
     const long long stride = (long long) qsa_decode_attn_scratch_floats(cap, s);
     const float scale = 1.0f / sqrtf((float) kHD);
     const int n_chunks_64  = (int) ((cap + 63) / 64);
@@ -546,15 +601,25 @@ inline void launch_sm60_hfma2_batch(const float* q, const QsaAttnPools& pools,
     const dim3 grid((unsigned) n_splits, (unsigned) s.n_head_kv, (unsigned) n_q);
 
     if (use_tc64) {
-        attn_split_q8_sm60_kernel<64><<<grid, 128, 0, st>>>(
-            q, pools, ids, steps, (int) s.n_head_kv, (int) s.page_size, scale,
-            part_acc, part_m, part_l, n_splits, (int) cap, stride);
+        if (v_q4)
+            attn_split_q8_sm60_kernel<64, true><<<grid, 128, 0, st>>>(
+                q, pools, ids, steps, (int) s.n_head_kv, (int) s.page_size, scale,
+                part_acc, part_m, part_l, n_splits, (int) cap, stride);
+        else
+            attn_split_q8_sm60_kernel<64, false><<<grid, 128, 0, st>>>(
+                q, pools, ids, steps, (int) s.n_head_kv, (int) s.page_size, scale,
+                part_acc, part_m, part_l, n_splits, (int) cap, stride);
         attn_merge_sm60_w32_kernel<64><<<dim3((unsigned) s.n_head * 8u, (unsigned) n_q), 32, 0, st>>>(
             part_acc, part_m, part_l, n_splits, steps, attn, stride, (int) s.n_head);
     } else {
-        attn_split_q8_sm60_kernel<128><<<grid, 128, 0, st>>>(
-            q, pools, ids, steps, (int) s.n_head_kv, (int) s.page_size, scale,
-            part_acc, part_m, part_l, n_splits, (int) cap, stride);
+        if (v_q4)
+            attn_split_q8_sm60_kernel<128, true><<<grid, 128, 0, st>>>(
+                q, pools, ids, steps, (int) s.n_head_kv, (int) s.page_size, scale,
+                part_acc, part_m, part_l, n_splits, (int) cap, stride);
+        else
+            attn_split_q8_sm60_kernel<128, false><<<grid, 128, 0, st>>>(
+                q, pools, ids, steps, (int) s.n_head_kv, (int) s.page_size, scale,
+                part_acc, part_m, part_l, n_splits, (int) cap, stride);
         attn_merge_sm60_w32_kernel<128><<<dim3((unsigned) s.n_head * 8u, (unsigned) n_q), 32, 0, st>>>(
             part_acc, part_m, part_l, n_splits, steps, attn, stride, (int) s.n_head);
     }
