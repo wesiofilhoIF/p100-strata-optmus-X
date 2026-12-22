@@ -378,8 +378,15 @@ std::vector<std::pair<std::string, std::string>> nv_default_env(int major, int m
             {"STRATA_PF_SG_DOT", "1"},
             {"STRATA_RESIDENT_PLAN_FAST", "1"},
         };
+        // P100-Strata-Special-Kernels NVFP4 (type 40): the XMAD experts + coalesced dequant on cc 6.0 and the packed AVX2 CPU rows. On by default
+        // on a GP100; they only act on NVFP4 tensors, so an IQ/Q8 model is untouched.  STRATA_NVFP4_SM60=0 / STRATA_NVFP4_AVX2_PACKED=0 turn them off.
+        const std::vector<std::pair<std::string, std::string>> special_sw = {
+            {"STRATA_NVFP4_SM60", "1"},
+            {"STRATA_NVFP4_AVX2_PACKED", "1"},
+        };
         if (off("STRATA_SM60_PERF")) {
             if (fast) t.insert(t.end(), fast_sw.begin(), fast_sw.end());
+            t.insert(t.end(), special_sw.begin(), special_sw.end());
             return t;
         }
         t = {
@@ -396,6 +403,7 @@ std::vector<std::pair<std::string, std::string>> nv_default_env(int major, int m
             t.push_back({"STRATA_PASCAL_DP4A", "1"});
         }
         if (fast) t.insert(t.end(), fast_sw.begin(), fast_sw.end());
+        t.insert(t.end(), special_sw.begin(), special_sw.end());
     } else if (ac == NvArchClass::PascalGp102) {
         // Pascal GP102/GP104/GP106 (Tesla P40 / GTX 1080 Ti / 1070 / 1060, sm_61 with hardware __dp4a).
         if (off("STRATA_SM61_PERF") || off("STRATA_SM60_PERF") || defaults026) return t;

@@ -1425,7 +1425,13 @@ endif()
 
 # ---- strata-nemochonk-p100: NemoChonk-Nano-95B for the Tesla P100 (cc 6.0), from zzzprojectpage/P100-Strata-Special-Kernels
 # A separate older engine (src/nemochonk_p100/README.md): src/nemochonk does not take a P100. OFF by default.
-option(STRATA_BUILD_NEMOCHONK_P100 "Build strata-nemochonk-p100: NemoChonk-Nano-95B on Tesla P100 (needs CUDA 12 and sm_60)" OFF)
+# Fork: ON by default for a CUDA build that targets the P100 (STRATA_EXPERIMENTAL_SM60); OFF for every other build. -DSTRATA_BUILD_NEMOCHONK_P100=OFF turns it off.
+if(STRATA_ENABLE_CUDA AND NOT STRATA_HIP_GFX906 AND STRATA_EXPERIMENTAL_SM60)
+  set(_nc_p100_default ON)
+else()
+  set(_nc_p100_default OFF)
+endif()
+option(STRATA_BUILD_NEMOCHONK_P100 "Build strata-nemochonk-p100: NemoChonk-Nano-95B on Tesla P100 (needs CUDA 12 and sm_60)" ${_nc_p100_default})
 if(STRATA_BUILD_NEMOCHONK_P100)
   if(NOT STRATA_ENABLE_CUDA OR STRATA_HIP_GFX906)
     message(FATAL_ERROR "STRATA_BUILD_NEMOCHONK_P100 requires native NVIDIA CUDA (STRATA_ENABLE_CUDA=ON and STRATA_HIP_GFX906=OFF)")

@@ -313,6 +313,17 @@ int main() {
         CHECK(!p.empty() && !q.empty() && p.size() > q.size());
         CHECK(!find(a, "STRATA_PF_FUSED") && !find(p, "STRATA_PF_FUSED"));
         CHECK(find(a, "STRATA_RTX30_Q4") && !find(b, "STRATA_RTX30_Q4"));
+        // Special-Kernels NVFP4: on by default on sm_60 (also with SM60_PERF=0), absent on every other card; they only act on type-40 tensors
+        {
+            for (const char* k : {"STRATA_NVFP4_SM60", "STRATA_NVFP4_AVX2_PACKED"}) {
+                CHECK(find(p, k) && *find(p, k) == "1");
+                CHECK(find(q, k) && *find(q, k) == "1");
+                CHECK(!find(a, k) && !find(nv_default_env(7, 0, false), k));
+            }
+            put("STRATA_SM60_PERF", "0");
+            CHECK(find(nv_default_env(6, 0, false), "STRATA_NVFP4_SM60") != nullptr);
+            unset("STRATA_SM60_PERF");
+        }
         // fork: STRATA_P100_PREFILL_FAST is opt-in: default table has none of its switches; =1 adds exactly those four on sm_60 only
         {
             unset("STRATA_P100_PREFILL_FAST");
