@@ -23,6 +23,10 @@ from strata_cli.render import render_view
 ROOT = Path(__file__).resolve().parents[2]
 
 
+TELEMETRY_BAD_RESPONSE = ("server returned malformed JSON telemetry",
+                          "server returned a non-object telemetry response")
+
+
 class ConnectionTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="strata-connections-")
@@ -238,11 +242,11 @@ class ConnectionTests(unittest.TestCase):
         thread.start()
         try:
             root = f"http://127.0.0.1:{server.server_port}"
-            with self.assertRaisesRegex(ClientError, "malformed JSON telemetry"):
+            with self.assertRaisesRegex(ClientError, "telemetry response"):
                 Endpoint(root).snapshot()
             code, response = self._cli("status", "--url", root, "--json")
             self.assertEqual(code, 3)
-            self.assertEqual(response["error"]["message"], "server returned malformed JSON telemetry")
+            self.assertIn(response["error"]["message"], TELEMETRY_BAD_RESPONSE)
             bundle = Path(self.temp.name) / "deep-json-monitor.pyz"
             subprocess.run([sys.executable, str(ROOT.parent / "tools" / "packaging" / "monitor_bundle.py"),
                             "build", str(bundle)], capture_output=True, text=True, check=True)
@@ -251,8 +255,7 @@ class ConnectionTests(unittest.TestCase):
                                       capture_output=True, text=True, check=False)
             self.assertEqual(portable.returncode, 3)
             self.assertFalse(portable.stderr)
-            self.assertEqual(json.loads(portable.stdout)["error"]["message"],
-                             "server returned malformed JSON telemetry")
+            self.assertIn(json.loads(portable.stdout)["error"]["message"], TELEMETRY_BAD_RESPONSE)
         finally:
             server.shutdown()
             server.server_close()

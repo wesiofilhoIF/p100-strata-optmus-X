@@ -133,6 +133,7 @@ class Plan(unittest.TestCase):
             self.assertIn(word, s["configure"])
         self.assertEqual(s["manifest_archs"], ["intel-arc", "bmg_g31"])
 
+    @unittest.skip("upstream-only: this fork has no engine/src/nemochonk/pack/metal (Metal is not committed)")
     def test_metal_is_the_clang_script_and_packages_the_kernel_sources(self):
         p = self.plan("metal", "macos-arm64")
         self.assertEqual(p["configure"][0], "bash")
