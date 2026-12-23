@@ -94,7 +94,9 @@ static bool test_mxfp4_cpu_gpu_parity() {
         max_diff = std::max(max_diff, std::abs(a - b));
     }
     double cos_sim = dot / (std::sqrt(na * nb) + 1e-12);
-    std::printf("[PASS/CHECK] MXFP4 CPU(AVX2) vs GPU(CUDA): cos=%.7f max_abs=%.6f\n", cos_sim, max_diff);
+    // the label is the verdict of the return below (it used to print PASS whatever the cosine was)
+    std::printf("[%s] MXFP4 CPU(AVX2) vs GPU(CUDA): cos=%.7f max_abs=%.6f (threshold cos > 0.99999)\n",
+                cos_sim > 0.99999 ? "PASS/CHECK" : "FAIL", cos_sim, max_diff);
 
     cudaFree(d_x); cudaFree(d_inter); cudaFree(d_w1p); cudaFree(d_w1s); cudaFree(d_w2p); cudaFree(d_w2s);
     cudaFree(d_p1); cudaFree(d_ps1); cudaFree(d_p2); cudaFree(d_ps2);

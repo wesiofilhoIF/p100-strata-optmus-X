@@ -98,7 +98,9 @@ def main() -> int:
         case = rep["cases"][0]
         check(case["prompt_tokens"] == 4 and case["runs"][0]["decode_tps"] == 40.0 and case["runs"][0]["prefill_tps"] == 200.0,
               "metrics parsed from engine output")
-        check(rep["vram_used_mib"] is None and rep["gpu_available"] is False, "no fabricated VRAM / GPU info")
+        # The probe reports the real hardware (nvidia-smi and a PCI scan), so this box may have a GPU: the invariant is that
+        # no VRAM number is made up and gpu_available is a plain answer, not that the box has no NVIDIA card.
+        check(rep["vram_used_mib"] is None and isinstance(rep["gpu_available"], bool), "no fabricated VRAM / GPU info")
 
         # 1b. AUD-04: a diagnostic line starting with "prefill"/"decode" must not turn a valid run into no_metrics
         r = run(cli, [*base, "--tokens", "1,2,3,4", "--tg", "5"], {**senv, "STUB_MODE": "diag"})
