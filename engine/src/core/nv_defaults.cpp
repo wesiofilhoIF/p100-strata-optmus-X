@@ -399,8 +399,8 @@ std::vector<std::pair<std::string, std::string>> nv_default_env(int major, int m
             {"STRATA_GR_UP75", "1"},
         };
         if (!defaults026) {
-            t.push_back({"STRATA_Q8_SM60_EXACT", "1"});
-            t.push_back({"STRATA_PASCAL_DP4A", "1"});
+            // PR Niko1221/Strata#10756: Q8_INPLACE (0 MiB extra VRAM) replaces Q8_SM60_EXACT; GP100 no longer defaults to DP4A (that stays on GP102).
+            t.push_back({"STRATA_Q8_INPLACE", "1"});
         }
         if (fast) t.insert(t.end(), fast_sw.begin(), fast_sw.end());
         t.insert(t.end(), special_sw.begin(), special_sw.end());

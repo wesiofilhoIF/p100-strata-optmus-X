@@ -353,7 +353,9 @@ int main() {
 #endif
         CHECK(find(p, "STRATA_ADAPT_NOWAIT") && *find(p, "STRATA_ADAPT_NOWAIT") == "1");
         CHECK(find(p, "STRATA_ADAPT_LAG") && *find(p, "STRATA_ADAPT_LAG") == "2");
-        CHECK(find(p, "STRATA_PASCAL_DP4A") && !find(q, "STRATA_PASCAL_DP4A"));
+        CHECK(!find(p, "STRATA_PASCAL_DP4A") && !find(q, "STRATA_PASCAL_DP4A"));       // GP100 off DP4A by default (PR #10756); GP102 keeps it
+        CHECK(find(p, "STRATA_Q8_INPLACE") && *find(p, "STRATA_Q8_INPLACE") == "1");   // replaces STRATA_Q8_SM60_EXACT on sm_60
+        CHECK(!find(p, "STRATA_Q8_SM60_EXACT") && !find(q, "STRATA_Q8_INPLACE"));
         const auto a12 = nv_default_env(8, 6, false, 12ull << 30);
         const auto a16 = nv_default_env(8, 6, false, 16ull << 30);
         const auto a24 = nv_default_env(8, 6, false, 24ull << 30);
