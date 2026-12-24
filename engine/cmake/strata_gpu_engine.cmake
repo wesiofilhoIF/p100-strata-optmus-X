@@ -465,6 +465,20 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     target_link_libraries(native_dense_hc_default_test PRIVATE strata_engine)
     add_test(NAME native_dense_hc_default_test COMMAND native_dense_hc_default_test)
     set_tests_properties(native_dense_hc_default_test PROPERTIES TIMEOUT 60)
+    add_executable(native_dense_zero_heads_test tests/core/native_dense_zero_heads_test.cpp)
+    target_link_libraries(native_dense_zero_heads_test PRIVATE strata_engine)
+    add_test(NAME native_dense_zero_heads_test COMMAND native_dense_zero_heads_test)
+    set_tests_properties(native_dense_zero_heads_test PROPERTIES
+        ENVIRONMENT "STRATA_Q8_INPLACE=0;STRATA_Q8_PACKED=0;STRATA_Q8_SM60=0"
+        SKIP_RETURN_CODE 77 TIMEOUT 60)
+    add_test(NAME native_dense_zero_heads_inplace_test COMMAND native_dense_zero_heads_test)
+    set_tests_properties(native_dense_zero_heads_inplace_test PROPERTIES
+        ENVIRONMENT "STRATA_Q8_INPLACE=1;STRATA_Q8_PACKED=0;STRATA_Q8_SM60=0"
+        SKIP_RETURN_CODE 77 TIMEOUT 60)
+    add_test(NAME native_dense_zero_heads_packed_test COMMAND native_dense_zero_heads_test)
+    set_tests_properties(native_dense_zero_heads_packed_test PROPERTIES
+        ENVIRONMENT "STRATA_Q8_INPLACE=0;STRATA_Q8_PACKED=1;STRATA_Q8_SM60=0"
+        SKIP_RETURN_CODE 77 TIMEOUT 60)
     # #369: per-layer admission on a sized (native pack) cache starts each layer in its own range
     add_executable(expert_cache_per_layer_test tests/core/expert_cache_per_layer_test.cpp)
     target_link_libraries(expert_cache_per_layer_test PRIVATE strata_engine)

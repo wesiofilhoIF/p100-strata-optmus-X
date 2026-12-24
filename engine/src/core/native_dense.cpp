@@ -13,6 +13,7 @@
 #include <cuda_runtime.h>
 #include <algorithm>
 #include <climits>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
@@ -208,6 +209,100 @@ bool bf16_as_q8_0(const strata::TensorInfo& tensor, const WeightRef& ref) {
            ref.ne0 > 0 && ref.ne0 <= INT_MAX && ref.ne1 > 0 && ref.ne1 <= INT_MAX && ref.ne0 % 32 == 0 &&
            tensor.shape[0] == (uint64_t) ref.ne0 && tensor.shape[1] == (uint64_t) ref.ne1;
 }
+// From zzzprojectpage/P100-Strata-Special-Kernels, commit 511a175 (MITNC-1.0, see notices/P100-STRATA-SPECIAL-KERNELS.txt).
+bool parse_zero_attn_heads(std::map<int64_t, std::vector<int>>& out, std::string& err) {
+    out.clear();
+    const char* raw = std::getenv("STRATA_ZERO_ATTN_HEADS");
+    if (raw == nullptr || raw[0] == '\0') return true;
+    const std::string spec(raw);
+    size_t pos = 0;
+    while (pos < spec.size()) {
+        const size_t semi = spec.find(';', pos);
+        const std::string part = spec.substr(pos, semi == std::string::npos ? std::string::npos : semi - pos);
+        pos = (semi == std::string::npos) ? spec.size() : semi + 1;
+        if (part.empty()) continue;
+        const size_t colon = part.find(':');
+        if (colon == std::string::npos || colon == 0 || colon + 1 >= part.size()) {
+            err = "native dense: invalid STRATA_ZERO_ATTN_HEADS entry '" + part + "' (expected layer:h1,h2,...)";
+            return false;
+        }
+        if (part.back() == ',') {
+            err = "native dense: trailing comma in STRATA_ZERO_ATTN_HEADS '" + part + "'";
+            return false;
+        }
+        char* end = nullptr;
+        errno = 0;
+        const long layer = std::strtol(part.c_str(), &end, 10);
+        if (end != part.c_str() + colon || layer < 0 || errno == ERANGE) {
+            err = "native dense: invalid layer in STRATA_ZERO_ATTN_HEADS '" + part + "'";
+            return false;
+        }
+        std::vector<int>& heads = out[layer];
+        size_t hpos = colon + 1;
+        while (hpos < part.size()) {
+            const size_t comma = part.find(',', hpos);
+            const std::string hs = part.substr(hpos, comma == std::string::npos ? std::string::npos : comma - hpos);
+            hpos = (comma == std::string::npos) ? part.size() : comma + 1;
+            if (hs.empty()) {
+                err = "native dense: empty head index in STRATA_ZERO_ATTN_HEADS '" + part + "'";
+                return false;
+            }
+            char* hend = nullptr;
+            errno = 0;
+            const long h = std::strtol(hs.c_str(), &hend, 10);
+            if (*hend != '\0' || h < 0 || h > INT_MAX || errno == ERANGE) {
+                err = "native dense: invalid head index '" + hs + "' in STRATA_ZERO_ATTN_HEADS";
+                return false;
+            }
+            if (std::find(heads.begin(), heads.end(), (int) h) == heads.end()) heads.push_back((int) h);
+        }
+    }
+    return true;
+}
+
+const std::vector<int>* match_zero_attn_heads(const std::string& name,
+                                              const std::map<int64_t, std::vector<int>>& rules,
+                                              int64_t& out_layer) {
+    static constexpr const char kSuffix[] = ".attn_output.weight";
+    if (rules.empty() || name.rfind("blk.", 0) != 0 || !name.ends_with(kSuffix)) return nullptr;
+    char* end = nullptr;
+    const long layer = std::strtol(name.c_str() + 4, &end, 10);
+    if (end == name.c_str() + 4 || std::strcmp(end, kSuffix) != 0) return nullptr;
+    const auto it = rules.find(layer);
+    if (it == rules.end()) return nullptr;
+    out_layer = layer;
+    return &it->second;
+}
+
+bool validate_zero_head_layout(const std::string& tensor_name, const WeightRef& ref, int n_head, int head_dim,
+                               const std::vector<int>& heads, int& eff_head_dim, std::string& err) {
+    if (n_head <= 0) {
+        err = "native dense: STRATA_ZERO_ATTN_HEADS requires attention.head_count metadata for " + tensor_name;
+        return false;
+    }
+    eff_head_dim = head_dim > 0 ? head_dim : (ref.ne0 % n_head == 0 ? (int) (ref.ne0 / n_head) : 0);
+    if (eff_head_dim <= 0 || (int64_t) n_head * (int64_t) eff_head_dim != ref.ne0) {
+        err = "native dense: STRATA_ZERO_ATTN_HEADS head geometry mismatch on " + tensor_name;
+        return false;
+    }
+    for (int h : heads) {
+        if (h < 0 || h >= n_head) {
+            err = "native dense: STRATA_ZERO_ATTN_HEADS head " + std::to_string(h) + " out of range [0, " +
+                  std::to_string(n_head) + ") on " + tensor_name;
+            return false;
+        }
+    }
+    return true;
+}
+
+std::string format_head_list(const std::vector<int>& heads) {
+    std::string s;
+    for (size_t i = 0; i < heads.size(); ++i) {
+        if (i) s += ", ";
+        s += std::to_string(heads[i]);
+    }
+    return s;
+}
 // The arena needs a second slice only when decode keeps a separate packed copy.
 bool arena_packed_copy(const strata::TensorInfo& tensor, int n_in, int n_out) {
     return tensor.type == 8 && tensor.name != "blk.1.ple_key.weight" &&
@@ -391,6 +486,10 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
     if (scratch_ || !weights_.empty()) { err = "native dense: already loaded"; return false; }
     if (shards.empty()) { err = "native dense: at least one GGUF shard is required"; return false; }
     try {
+        std::map<int64_t, std::vector<int>> zero_heads_by_layer;
+        if (!parse_zero_attn_heads(zero_heads_by_layer, err)) return false;
+        std::set<int64_t> zeroed_layers;
+        int n_head = 0, head_dim = 0;
         std::vector<Pending> pending;
         std::set<std::string> seen;
         int max_in = 0;
@@ -417,6 +516,20 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
                             if (bf16_as_q8_0(tensor, ref)) {
                                 const uint64_t q8b = (uint64_t) ref.ne0 / 32 * 34 * (uint64_t) ref.ne1;
                                 if (!arena.plan_add(q8b)) { err = "native dense arena overflow"; return false; }
+                                if (!zero_heads_by_layer.empty()) {
+                                    int64_t zero_layer = -1;
+                                    if (match_zero_attn_heads(tensor.name, zero_heads_by_layer, zero_layer)) {
+                                        const bool do_inplace = tensor.name != "blk.1.ple_key.weight" &&
+                                            strata::kernels::native_q8_0_inplace_enabled() &&
+                                            strata::kernels::native_q8_0_inplace_eligible((int) ref.ne0, (int) ref.ne1);
+                                        if (!do_inplace && strata::kernels::native_q8_0_packed_enabled() &&
+                                            strata::kernels::native_q8_0_packed_eligible((int) ref.ne0, (int) ref.ne1) &&
+                                            !arena.plan_add(q8b)) {
+                                            err = "native dense arena overflow";
+                                            return false;
+                                        }
+                                    }
+                                }
                             } else if (strata::kernels::native_mmvq_supported(tensor.type) &&
                                        !(tensor.name == "blk.1.ple_key.weight" && !ref.quantized()) &&
                                        ref.quantized() && tensor.shape.size() == 2 &&
@@ -500,6 +613,17 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
                 err = strata::check_architecture(gguf);
                 if (!err.empty()) return false;
                 have_architecture = true;
+                if (!zero_heads_by_layer.empty()) {
+                    if (const auto* arch_mv = gguf.get("general.architecture")) {
+                        if (const auto* hc_mv = gguf.get(arch_mv->s + ".attention.head_count"))
+                            if (hc_mv->u > 0 && hc_mv->u <= INT_MAX) n_head = (int) hc_mv->u;
+                        if (const auto* vl_mv = gguf.get(arch_mv->s + ".attention.value_length")) {
+                            if (vl_mv->u > 0 && vl_mv->u <= INT_MAX) head_dim = (int) vl_mv->u;
+                        } else if (const auto* kl_mv = gguf.get(arch_mv->s + ".attention.key_length")) {
+                            if (kl_mv->u > 0 && kl_mv->u <= INT_MAX) head_dim = (int) kl_mv->u;
+                        }
+                    }
+                }
                 if (count && number && tensors && number->u == 0 && count->u > 1) {
                     split_count = count->u;
                     split_tensors = tensors->u;
@@ -564,22 +688,76 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
                 }
                 auto& ref = found->second;
                 if (ref.native_data) { err = "native dense: override already attached"; return false; }
+                int64_t zero_layer = -1;
+                const std::vector<int>* zero_heads = match_zero_attn_heads(tensor.name, zero_heads_by_layer, zero_layer);
                 if (bf16_as_q8_0(tensor, ref)) {   // #4741: a BF16 projection of the pack, served as Q8_0
                     const uint64_t n = (uint64_t) ref.ne0 * (uint64_t) ref.ne1;
-                    const std::vector<uint8_t> q8 = q8_0_of_bf16((const uint16_t*) gguf.tensor_data(tensor), n);
+                    const uint16_t* bf16_src = (const uint16_t*) gguf.tensor_data(tensor);
+                    std::vector<uint16_t> bf16_masked;
+                    if (zero_heads) {
+                        int eff_head_dim = 0;
+                        if (!validate_zero_head_layout(tensor.name, ref, n_head, head_dim, *zero_heads, eff_head_dim, err))
+                            return false;
+                        bf16_masked.assign(bf16_src, bf16_src + n);
+                        for (int64_t r = 0; r < ref.ne1; ++r) {
+                            uint16_t* row = bf16_masked.data() + (size_t) r * (size_t) ref.ne0;
+                            for (int h : *zero_heads)
+                                std::memset(row + (size_t) h * (size_t) eff_head_dim, 0, (size_t) eff_head_dim * 2);
+                        }
+                        bf16_src = bf16_masked.data();
+                        zeroed_layers.insert(zero_layer);
+                        const uint64_t n_weights = (uint64_t) zero_heads->size() * (uint64_t) eff_head_dim * (uint64_t) ref.ne1;
+                        std::fprintf(stderr, "native dense: STRATA_ZERO_ATTN_HEADS zeroed %s heads [%s] (head_dim=%d, %llu weights)\n",
+                                     tensor.name.c_str(), format_head_list(*zero_heads).c_str(), eff_head_dim,
+                                     (unsigned long long) n_weights);
+                    }
+                    const std::vector<uint8_t> q8 = q8_0_of_bf16(bf16_src, n);
+                    const uint64_t bytes = (uint64_t) q8.size();
                     void* data_ptr = nullptr;
                     DevicePtr data;
-                    auto status = alloc_weight(q8.size(), data_ptr, data);
-                    if (status == cudaSuccess) status = cudaMemcpy(data_ptr, q8.data(), q8.size(), cudaMemcpyHostToDevice);
+                    const bool do_inplace = zero_heads != nullptr && tensor.name != "blk.1.ple_key.weight" &&
+                                            strata::kernels::native_q8_0_inplace_enabled() &&
+                                            strata::kernels::native_q8_0_inplace_eligible((int) ref.ne0, (int) ref.ne1);
+                    auto status = alloc_weight(bytes, data_ptr, data);
+                    if (status == cudaSuccess) {
+                        if (do_inplace) {
+                            std::vector<uint8_t> host(bytes);
+                            strata::kernels::native_q8_0_pack_host(q8.data(), host.data(), (int) ref.ne0,
+                                                                   (int) ref.ne1);
+                            status = cudaMemcpy(data_ptr, host.data(), bytes, cudaMemcpyHostToDevice);
+                        } else {
+                            status = cudaMemcpy(data_ptr, q8.data(), bytes, cudaMemcpyHostToDevice);
+                        }
+                    }
                     if (status != cudaSuccess) {
                         err = "native dense upload " + tensor.name + ": " + cudaGetErrorString(status); return false;
                     }
                     max_in = (std::max)(max_in, (int) ref.ne0);
-                    total += q8.size();
-                    allocated += arena_on ? dense_arena_align_up(q8.size()) : alloc_bytes(q8.size());
+                    total += bytes;
+                    allocated += arena_on ? dense_arena_align_up(bytes) : alloc_bytes(bytes);
                     std::fprintf(stderr, "native dense: %s is BF16 in the file: served as Q8_0 like its siblings (#4741)\n",
                                  tensor.name.c_str());
-                    pending.push_back(Pending{&ref, 8, (uint64_t) q8.size(), data_ptr, std::move(data), nullptr, DevicePtr()});
+                    void* packed_ptr = nullptr;
+                    DevicePtr packed;
+                    bool inplace_packed = false;
+                    if (zero_heads && !do_inplace && tensor.name != "blk.1.ple_key.weight" &&
+                        strata::kernels::native_q8_0_packed_enabled() &&
+                        strata::kernels::native_q8_0_packed_eligible((int) ref.ne0, (int) ref.ne1)) {
+                        std::vector<uint8_t> host(bytes);
+                        strata::kernels::native_q8_0_pack_host(q8.data(), host.data(), (int) ref.ne0, (int) ref.ne1);
+                        auto packed_status = alloc_weight(bytes, packed_ptr, packed);
+                        if (packed_status == cudaSuccess)
+                            packed_status = cudaMemcpy(packed_ptr, host.data(), bytes, cudaMemcpyHostToDevice);
+                        if (packed_status != cudaSuccess) {
+                            err = "native dense packed upload " + tensor.name + ": " + cudaGetErrorString(packed_status);
+                            return false;
+                        }
+                        allocated += arena_on ? dense_arena_align_up(bytes) : alloc_bytes(bytes);
+                    } else if (do_inplace) {
+                        inplace_packed = true;
+                    }
+                    pending.push_back(Pending{&ref, 8, bytes, data_ptr, std::move(data), packed_ptr, std::move(packed),
+                                              inplace_packed});
                     continue;
                 }
                 if (!strata::kernels::native_mmvq_supported(tensor.type)) continue;
@@ -595,17 +773,48 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
                 const bool do_inplace = tensor.type == 8 && tensor.name != "blk.1.ple_key.weight" &&
                                         strata::kernels::native_q8_0_inplace_enabled() &&
                                         strata::kernels::native_q8_0_inplace_eligible((int) ref.ne0, (int) ref.ne1);
+                std::vector<uint8_t> masked_src;
+                const uint8_t* tensor_src = gguf.tensor_data(tensor);
+                if (zero_heads) {
+                    if (tensor.type != 8) {
+                        err = "native dense: STRATA_ZERO_ATTN_HEADS only supports Q8_0 or BF16 for " + tensor.name;
+                        return false;
+                    }
+                    int eff_head_dim = 0;
+                    if (!validate_zero_head_layout(tensor.name, ref, n_head, head_dim, *zero_heads, eff_head_dim, err))
+                        return false;
+                    if (eff_head_dim % 32 != 0 ||
+                        bytes != (uint64_t) (ref.ne0 / 32) * 34ull * (uint64_t) ref.ne1) {
+                        err = "native dense: STRATA_ZERO_ATTN_HEADS incompatible Q8_0 geometry for " + tensor.name;
+                        return false;
+                    }
+                    masked_src.assign(tensor_src, tensor_src + bytes);
+                    const size_t row_blocks = (size_t) ref.ne0 / 32;
+                    const size_t head_blocks = (size_t) eff_head_dim / 32;
+                    const size_t head_bytes = head_blocks * 34;
+                    for (int64_t r = 0; r < ref.ne1; ++r) {
+                        uint8_t* row = masked_src.data() + (size_t) r * row_blocks * 34;
+                        for (int h : *zero_heads)
+                            std::memset(row + (size_t) h * head_bytes, 0, head_bytes);
+                    }
+                    tensor_src = masked_src.data();
+                    zeroed_layers.insert(zero_layer);
+                    const uint64_t n_weights = (uint64_t) zero_heads->size() * (uint64_t) eff_head_dim * (uint64_t) ref.ne1;
+                    std::fprintf(stderr, "native dense: STRATA_ZERO_ATTN_HEADS zeroed %s heads [%s] (head_dim=%d, %llu weights)\n",
+                                 tensor.name.c_str(), format_head_list(*zero_heads).c_str(), eff_head_dim,
+                                 (unsigned long long) n_weights);
+                }
                 void* data_ptr = nullptr;
                 DevicePtr data;
                 auto status = alloc_weight(bytes, data_ptr, data);
                 if (status == cudaSuccess) {
                     if (do_inplace) {
                         std::vector<uint8_t> host(bytes);
-                        strata::kernels::native_q8_0_pack_host(gguf.tensor_data(tensor), host.data(), (int) ref.ne0,
+                        strata::kernels::native_q8_0_pack_host(tensor_src, host.data(), (int) ref.ne0,
                                                                (int) ref.ne1);
                         status = cudaMemcpy(data_ptr, host.data(), bytes, cudaMemcpyHostToDevice);
                     } else {
-                        status = cudaMemcpy(data_ptr, gguf.tensor_data(tensor), bytes, cudaMemcpyHostToDevice);
+                        status = cudaMemcpy(data_ptr, tensor_src, bytes, cudaMemcpyHostToDevice);
                     }
                 }
                 if (status != cudaSuccess) {
@@ -629,7 +838,7 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
                     strata::kernels::native_q8_0_packed_enabled() &&
                     strata::kernels::native_q8_0_packed_eligible((int) ref.ne0, (int) ref.ne1)) {
                     std::vector<uint8_t> host(bytes);
-                    strata::kernels::native_q8_0_pack_host(gguf.tensor_data(tensor), host.data(), (int) ref.ne0,
+                    strata::kernels::native_q8_0_pack_host(tensor_src, host.data(), (int) ref.ne0,
                                                            (int) ref.ne1);
                     auto packed_status = alloc_weight(bytes, packed_ptr, packed);
                     if (packed_status == cudaSuccess)
@@ -831,6 +1040,15 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
             }
         }
         if (pending.empty()) { err = "native dense: no supported GDN/QSA matrices in supplied shards"; return false; }
+        if (!zero_heads_by_layer.empty() && layer_hi < 0 && g_layer_lb < 0) {
+            for (const auto& [layer, _] : zero_heads_by_layer) {
+                if (!zeroed_layers.count(layer)) {
+                    err = "native dense: STRATA_ZERO_ATTN_HEADS found no blk." + std::to_string(layer) +
+                          ".attn_output.weight in supplied shards";
+                    return false;
+                }
+            }
+        }
         void* allocation = nullptr;
         const auto status = cudaMalloc(&allocation, strata::kernels::native_q8_1_bytes(max_in));
         DevicePtr scratch(allocation);

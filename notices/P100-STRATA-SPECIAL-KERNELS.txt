@@ -34,6 +34,7 @@ SOFTWARE.
 -------------------------------------------------------------------------------
 Section 2 — Portions ported from upstream commit 511a175 (license changed at 86d5528)
 License: MIT + NO CLAUDE License (MITNC-1.0)
+Used in (MITNC-1.0): STRATA_ZERO_ATTN_HEADS in engine/src/core/native_dense.cpp, engine/tests/core/native_dense_zero_heads_test.cpp.
 -------------------------------------------------------------------------------
 
 MIT + NO CLAUDE License (MITNC-1.0)
