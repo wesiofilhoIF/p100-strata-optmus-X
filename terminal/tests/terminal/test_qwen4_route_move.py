@@ -259,9 +259,8 @@ class TheMove(Fixture):
         self.assertLess(lines.index(f"Preparing the model for the faster engine (one time, about {M.minutes('Compact')} min)"), min(i for i, l in enumerate(lines) if "now runs on the faster engine" in l))
 
     def test_pictures_stay_on_with_the_reader_of_the_engine_and_the_1024_budget(self):
-        # a 24 GB card: the GPU reader (vision_reader.default_mode, #10504: discrete cards under 23 GB get the CPU reader)
         with declares(*TIER_ENGINE), self.fake_prepare():
-            res = self.move(vram_gib=24.0)
+            res = self.move(vram_gib=24.0)  # The default 12 GiB fixture now selects the CPU reader.
         self.assertTrue(res["moved"], res)
         out = self.read()
         mp = F.main_paths(self.folder, "Compact")
@@ -282,14 +281,18 @@ class TheMove(Fixture):
         cfg = self.config()
         cfg["args"] = cfg["args"][:-2]
         cfg["args_written"] = list(cfg["args"])
-        self.write(cfg)
-        with declares(*TIER_ENGINE), self.fake_prepare():
-            res = self.move(reader=None)
-        self.assertTrue(res["moved"], res)
-        out = self.read()
-        self.assertNotIn("vision", out)
-        self.assertNotIn("--vision", out["args"])
-        self.assertIsNone(self.prepared[0]["vision"])
+        # The text-only CLI move passes no reader. An injected reader must not change the choice.
+        with declares(*TIER_ENGINE), self.fake_prepare(), mock.patch.dict(F.FILES, {F.VISION_FILE: (self.vision.stat().st_size, "")}):
+            for reader in (None, self.reader):
+                with self.subTest(reader=reader):
+                    self.write(cfg)
+                    self.prepared.clear()
+                    res = self.move(reader=reader)
+                    self.assertTrue(res["moved"], res)
+                    self.assertIsNone(self.prepared[0]["vision"])
+                    out = self.read()
+                    self.assertNotIn("vision", out)
+                    self.assertNotIn("--vision", out["args"])
 
     def test_the_picture_reader_that_does_not_come_out_is_a_failure_not_a_move_without_pictures(self):
         before = self.cfg_path.read_bytes()
