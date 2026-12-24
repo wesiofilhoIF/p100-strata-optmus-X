@@ -13,7 +13,7 @@ endif()
 
 add_library(nemochonk_p100_core STATIC
   nc_cpu_mxfp4.cpp nc_cpu_mxfp4_avx2.cpp nc_sk_dispatch.cpp
-  nc_kernels.cu nc_kquant_kernels.cu nc_engine.cu
+  nc_kernels.cu nc_kquant_kernels.cu nc_dflash2.cu nc_engine.cu
   ${_ncp_root}/src/quant/sk_codecs_base.cpp
   ${_ncp_root}/src/quant/x86/sk_codecs_avx2.cpp
   ${_ncp_root}/src/spec/suffix_drafter.cpp)

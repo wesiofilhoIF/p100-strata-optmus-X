@@ -195,7 +195,7 @@ void print_usage() {
         "  --mtp 0|1              Enable MTP speculative head (default: 0)\n"
         "  --mtp-dir PATH         External Safetensors dir supplying MTP head (e.g. for GGUF)\n"
         "  --mtp-depth K          MTP draft depth 1..5 (default: 3)\n"
-        "  --dflash2 DIR          Unavailable in this build (source not published)\n"
+        "  --dflash2 DIR          Load DFlash2 speculative drafter from Safetensors dir\n"
         "  --dflash2-k N          DFlash2 draft length 1..15 (default: 8)\n"
         "  --dflash2-min-p F      DFlash2 cumulative confidence cutoff (0 = off)\n"
         "  --draft-vocab PATH     Binary uint32 shortlist for fast speculative drafting\n"
@@ -789,10 +789,7 @@ int main(int argc, char** argv) {
         else if (a == "--mtp") opts.load_mtp = (std::atoi(nx().c_str()) != 0);
         else if (a == "--mtp-dir") { opts.mtp_dir = nx(); opts.load_mtp = true; }
         else if (a == "--mtp-depth") opts.mtp_depth = std::atoi(nx().c_str());
-        else if (a == "--dflash2") {
-            std::fprintf(stderr, "ERROR: --dflash2 is unavailable in this build; use --mtp instead\n");
-            return 2;
-        }
+        else if (a == "--dflash2") opts.dflash2_dir = nx();
         else if (a == "--dflash2-k") opts.dflash2_k = std::atoi(nx().c_str());
         else if (a == "--dflash2-min-p") opts.dflash2_min_p = std::strtof(nx().c_str(), nullptr);
         else if (a == "--draft-vocab") opts.draft_vocab_path = nx();

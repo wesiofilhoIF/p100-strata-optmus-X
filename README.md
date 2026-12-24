@@ -45,7 +45,7 @@ All features below are **disabled by default**:
   - `STRATA_NVFP4_AVX2_PACKED=1` for NVFP4 CPU experts
 - **Optional extras from `P100-Strata-Special-Kernels`**
   - **NVFP4 (`type 40`) `sm_60` kernels** via `STRATA_NVFP4_SM60=1` (targets `flash_next` geometry; does not affect Qwen4 `IQ3_XXS`)
-  - **Standalone NemoChonk 95B target (`strata-nemochonk-p100`)**, off by default (`-DSTRATA_BUILD_NEMOCHONK_P100=ON`). CLI only; `--dflash2` is unavailable in this build (upstream source was not published).
+  - **Standalone NemoChonk 95B target (`strata-nemochonk-p100`)**, ON by default for native CUDA builds with `STRATA_EXPERIMENTAL_SM60=ON` and OFF otherwise (`-DSTRATA_BUILD_NEMOCHONK_P100=ON/OFF` overrides); has its own binary/server via `--port`, not wired into the Strata launcher; `--dflash2 DIR` is compiled in from Special-Kernels 511a175 (MITNC-1.0; untested on GPU in this fork).
 
 ---
 
