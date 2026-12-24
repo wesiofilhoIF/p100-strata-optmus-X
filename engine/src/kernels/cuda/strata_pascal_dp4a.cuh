@@ -193,9 +193,11 @@ k_pascal_q4k_dp4a_4x(const uint8_t* __restrict__ w_q4k,
 }
 
 inline bool pascal_dp4a_enabled() {
+    // Opt-in: on only when STRATA_PASCAL_DP4A is set, non-empty and does not start with '0'.
+    // Unset (the GP100 / sm_60 default) stays off; GP102 sets it to "1" in nv_defaults.cpp.
     static const int env = [] {
         const char* v = std::getenv("STRATA_PASCAL_DP4A");
-        return (v && v[0]) ? (v[0] != '0' ? 1 : 0) : -1;
+        return (v && v[0] && v[0] != '0') ? 1 : 0;
     }();
     return env != 0;
 }
