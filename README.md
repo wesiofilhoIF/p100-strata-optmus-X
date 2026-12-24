@@ -141,10 +141,10 @@ Full documentation: [`docs/CLI-OPTMUS.md`](docs/CLI-OPTMUS.md) and [`packaging/a
 
 ## Credits & Licenses
 
-This repository builds on MIT-licensed open-source work:
+Upstream [Strata](https://github.com/Niko1221/Strata) and [qr0n/p100-strata](https://github.com/qr0n/p100-strata) are open-source software under the MIT License. Material ported from [zzzprojectpage/P100-Strata-Special-Kernels](https://github.com/zzzprojectpage/P100-Strata-Special-Kernels) is not uniformly under one license: portions taken through upstream commit `eb3d2e474` (before `86d5528`) remain under the MIT License, while portions taken from commit `511a175` onward (after the upstream license change at `86d5528`) follow the MIT + NO CLAUDE License (MITNC-1.0). MITNC-1.0 is not classified as open-source under the Open Source Initiative definition. Both license texts are preserved in `notices/P100-STRATA-SPECIAL-KERNELS.txt`.
 
 - **[Niko1221/Strata](https://github.com/Niko1221/Strata)** — upstream inference engine (MIT)
-- **[zzzprojectpage/P100-Strata-Special-Kernels](https://github.com/zzzprojectpage/P100-Strata-Special-Kernels)** — Pascal `sm_60` kernels, NVFP4, and NemoChonk P100 code (MIT — see `notices/P100-STRATA-SPECIAL-KERNELS.txt`)
+- **[zzzprojectpage/P100-Strata-Special-Kernels](https://github.com/zzzprojectpage/P100-Strata-Special-Kernels)** — Pascal `sm_60` kernels, NVFP4, and NemoChonk P100 code (MIT for `eb3d2e474` ports; MITNC-1.0 for ports from `511a175` / `86d5528` onward — see `notices/P100-STRATA-SPECIAL-KERNELS.txt`)
 - **[qr0n/p100-strata](https://github.com/qr0n/p100-strata)** — `HFMA2` gate/up backend for P100 (MIT — see `notices/QR0N-P100-STRATA.txt`)
 - **Project-Neo** — additional `sm_60` prefill, Q8, HC, and MTP optimizations
 

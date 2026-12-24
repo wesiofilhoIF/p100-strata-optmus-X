@@ -2,12 +2,15 @@
 
 NemoChonk-Nano-95B-A7B for the Tesla P100 (cc 6.0). Built only with `-DSTRATA_BUILD_NEMOCHONK_P100=ON` (CUDA 12, sm_60).
 
-Source: `nemochonk-95b-ud-q4-k-xl/` of zzzprojectpage/P100-Strata-Special-Kernels, commit eb3d2e474 (MIT, see
-`notices/P100-STRATA-SPECIAL-KERNELS.txt`), which also contains that author's earlier UD-Q8_K_XL kernels.
+Source: files in this directory come from upstream `nemochonk-95b-ud-q4-k-xl/` and `nemochonk-95b-ud-q8-k-xl/` of
+zzzprojectpage/P100-Strata-Special-Kernels at commit `eb3d2e474` (MIT License). The upstream repository adopted
+MIT + NO CLAUDE License (MITNC-1.0) at commit `86d5528` (`511a175` content); both license texts are in
+`notices/P100-STRATA-SPECIAL-KERNELS.txt`.
 
 | Files | Origin |
 |---|---|
-| `nc_cpu_mxfp4*`, `nc_engine.*`, `nc_gguf.hpp`, `nc_http_server.hpp`, `nc_kernels.*`, `nc_kquant_kernels.cu`, `nc_main.cpp`, `nc_unit_test.cpp`, `include/.../dp4a.hpp` | Q4 bundle, unchanged |
+| `nc_cpu_mxfp4*`, `nc_engine.*`, `nc_gguf.hpp`, `nc_http_server.hpp`, `nc_kernels.*`, `nc_kquant_kernels.cu`, `include/.../dp4a.hpp` | Q4 bundle, unchanged |
+| `nc_main.cpp`, `nc_unit_test.cpp` | Q4 bundle, small fork adjustments |
 | `nc_config.hpp`, `nc_tekken.hpp` | Q8 bundle, unchanged (the Q4 bundle does not include them) |
 | `nc_elastic.hpp`, `nc_iq_tables.hpp`, `nc_safetensors.hpp`, `nc_sk_dispatch.cpp`, `nc_tekken_unicode.hpp` | Strata, commit a4ef6f0 |
 | `nc_dflash2.hpp`, `CMakeLists.txt` | written for this fork |
