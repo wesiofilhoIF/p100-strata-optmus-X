@@ -4615,6 +4615,29 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
             }
             if (!impl_->dflash2.load(opts.dflash2_dir, opts.max_ctx, gl.dev_id, err)) return false;
             const auto& df_cfg = impl_->dflash2.config();
+            const int n_model_layers = cfg_.num_blocks();
+            if (df_cfg.hidden_size != H) {
+                impl_->dflash2.unload();
+                err = "DFlash2 hidden_size (" + std::to_string(df_cfg.hidden_size) + ") != main model dim (" + std::to_string(H) + ")";
+                return false;
+            }
+            if (df_cfg.vocab_size != cfg_.vocab_size) {
+                impl_->dflash2.unload();
+                err = "DFlash2 vocab_size (" + std::to_string(df_cfg.vocab_size) + ") != main model vocab_size (" + std::to_string(cfg_.vocab_size) + ")";
+                return false;
+            }
+            if (df_cfg.mask_token_id < 0 || df_cfg.mask_token_id >= cfg_.vocab_size) {
+                impl_->dflash2.unload();
+                err = "DFlash2 mask_token_id out of range for main vocab_size";
+                return false;
+            }
+            for (int tid : df_cfg.target_layer_ids) {
+                if (tid < 0 || tid >= n_model_layers) {
+                    impl_->dflash2.unload();
+                    err = "DFlash2 target_layer_id " + std::to_string(tid) + " out of range (main n_layers=" + std::to_string(n_model_layers) + ")";
+                    return false;
+                }
+            }
             const int n_taps = (int)df_cfg.target_layer_ids.size();
             if (!(gl.d_df2_mask_emb   = gl.dev_alloc<__nv_bfloat16>((size_t)H, err))) return false;
             if (!(gl.d_df2_anchor_emb = gl.dev_alloc<__nv_bfloat16>((size_t)H, err))) return false;

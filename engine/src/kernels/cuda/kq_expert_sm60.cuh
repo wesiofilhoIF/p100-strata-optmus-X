@@ -1,7 +1,8 @@
 // src/kernels/cuda/kq_expert_sm60.cuh - Pascal GP100 (sm_60) routed expert gate/up (Q4_K, Q5_K, Q6_K, IQ4_NL)
 // and down (Q4_K, Q5_K, Q6_K, Q8_0, IQ4_NL) kernels using full-rate 16-bit XMAD (mad.wide.s16) and
-// zero-bank-conflict XOR-swizzled s16x2 shared-memory staging.  Opt-in with STRATA_IQ_SM60_IMPL=xmad (cc 6.0 only);
-// in this port use_gu/use_down only reach the IQ2/IQ3 types 16/17/18/21/22 (the other kernels compile but are unreachable).
+// zero-bank-conflict XOR-swizzled s16x2 shared-memory staging. NVFP4 (type 40) is enabled via STRATA_NVFP4_SM60,
+// IQ types via STRATA_IQ_SM60_*, and Q6_K/Q5_1 via the opt-in STRATA_KQ_EXPERT_SM60.
+// These dispatch paths use device_is_p100() to require compute capability 6.0.
 //
 // Targets Qwen4-35B-A3B UD-Q4_K_XL (24x Q4_K/Q6_K + 16x Q5_K/Q5_K, n_embd=2048, n_ff=512),
 // Qwen4-35B-A3B IQ4_NL MTP drafter (IQ4_NL/IQ4_NL), and Qwen3.8-Flash-Next UD-Q5_K_XL / UD-Q4_K_XL on Tesla P100:

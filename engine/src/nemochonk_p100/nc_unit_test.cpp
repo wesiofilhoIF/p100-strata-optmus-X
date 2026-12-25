@@ -1,12 +1,15 @@
 // engine/src/nemochonk/nc_unit_test.cpp - Mathematical unit tests for all NemoChonk primitives (CPU + CUDA).
 #include "nc_config.hpp"
 #include "nc_cpu_mxfp4.hpp"
+#include "nc_dflash2.hpp"
 #include "nc_engine.hpp"
 #include "nc_elastic.hpp"
 #include "nc_kernels.cuh"
 #include "nc_tekken.hpp"
 
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <cstdio>
 #include <cstring>
@@ -1970,6 +1973,68 @@ static bool test_prefill_dsa_and_cpu_col_w2() {
     return ok;
 }
 
+static bool test_dflash2_load_rejects_bad_config() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "nc_dflash2_load_reject_test";
+    fs::create_directories(root);
+
+    const char* base_json =
+        "{\n"
+        "  \"hidden_size\": 3072,\n"
+        "  \"intermediate_size\": 12288,\n"
+        "  \"num_hidden_layers\": 5,\n"
+        "  \"num_attention_heads\": 24,\n"
+        "  \"num_key_value_heads\": 8,\n"
+        "  \"head_dim\": 128,\n"
+        "  \"block_size\": 16,\n"
+        "  \"conv_kernel_size\": 4,\n"
+        "  \"conv_group_size\": 16,\n"
+        "  \"selector_rank\": 256,\n"
+        "  \"sliding_window\": 4096,\n"
+        "  \"vocab_size\": 262144,\n"
+        "  \"target_layer_ids\": [0, 10, 19, 29, 39]\n"
+        "}\n";
+
+    auto try_load = [&](const char* case_name, const std::string& json_body,
+                        const char* err_substr) -> bool {
+        const fs::path dir = root / case_name;
+        fs::create_directories(dir);
+        std::ofstream ofs(dir / "config.json");
+        ofs << json_body;
+        ofs.close();
+        NcDFlash2 df;
+        std::string err;
+        const bool loaded = df.load(dir.string(), 4096, 0, err);
+        fs::remove_all(dir);
+        return !loaded && !df.is_loaded() && err.find(err_substr) != std::string::npos;
+    };
+
+    auto patch = [&](const char* key, const char* value) {
+        std::string s(base_json);
+        std::string from = std::string("\"") + key + "\": ";
+        size_t p = s.find(from);
+        if (p == std::string::npos) return s;
+        p += from.size();
+        size_t q = (p < s.size() && s[p] == '[') ? s.find(']', p) : s.find_first_of(",\n}", p);
+        if (q == std::string::npos) return s;
+        if (p < s.size() && s[p] == '[') ++q;
+        s.replace(p, q - p, value);
+        return s;
+    };
+
+    bool ok = true;
+    ok &= try_load("head_dim_64", patch("head_dim", "64"), "head_dim");
+    ok &= try_load("conv_group_size_0", patch("conv_group_size", "0"), "conv_group_size");
+    ok &= try_load("selector_rank_512", patch("selector_rank", "512"), "selector_rank");
+    ok &= try_load("num_layers_neg1", patch("num_hidden_layers", "-1"), "num_layers");
+    ok &= try_load("target_layer_ids_empty", patch("target_layer_ids", "[]"),
+                   "target_layer_ids");
+
+    fs::remove_all(root);
+    std::printf("[%s] DFlash2 load() rejects invalid config.json\n", ok ? "PASS" : "FAIL");
+    return ok;
+}
+
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     int device_count = 0;
@@ -2000,6 +2065,7 @@ int main() {
     ok &= test_cpu_sparse_col_w2_parity();
     ok &= test_gdp_wy_prefill_parity();
     ok &= test_prefill_dsa_and_cpu_col_w2();
+    ok &= test_dflash2_load_rejects_bad_config();
     std::printf("ALL UNIT TESTS: %s\n", ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;
 }

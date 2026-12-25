@@ -12,6 +12,7 @@
 #include <fstream>
 #include <sstream>
 #include <thread>
+#include <vector>
 
 namespace strata::nemochonk {
 namespace {
@@ -512,6 +513,7 @@ k_df2_attn(const __nv_bfloat16* __restrict__ q_blk,
         l_sum = l_sum * alpha + beta;
         o_acc = o_acc * alpha + beta * __half2float(__ldg(vp + tid));
         m_val = m_new;
+        __syncthreads();
     }
 
     out[(size_t)b * (NH * HD) + (size_t)q_h * HD + tid] = df2_f32_to_bf16((l_sum > 0.0f) ? (o_acc / l_sum) : 0.0f);
@@ -763,6 +765,7 @@ static bool upload_df2_bf16(const SafetensorsDir& st, std::vector<uint8_t*>& dev
 
 bool NcDFlash2::load(const std::string& dir, int max_ctx, int dev_id, std::string& err) {
     unload();
+    cfg_ = DFlash2Config{};
     std::string cfg_s;
     std::string cfg_path = (std::filesystem::path(dir) / "config.json").string();
     if (!read_file_str(cfg_path, cfg_s)) {
@@ -786,8 +789,19 @@ bool NcDFlash2::load(const std::string& dir, int max_ctx, int dev_id, std::strin
     cfg_.mask_token_id = json_int(cfg_s, "mask_token_id", 999);
     cfg_.selector_rank = json_int(cfg_s, "selector_rank", 256);
     cfg_.selector_top_k = json_int(cfg_s, "selector_top_k", 32);
-    auto tids = json_int_array(cfg_s, "target_layer_ids");
-    if (!tids.empty()) cfg_.target_layer_ids = std::move(tids);
+    {
+        size_t tids_key_pos = 0;
+        const bool has_target_layer_ids =
+            json_find_key_pos(cfg_s, "target_layer_ids", tids_key_pos);
+        auto tids = json_int_array(cfg_s, "target_layer_ids");
+        if (has_target_layer_ids) cfg_.target_layer_ids = std::move(tids);
+    }
+
+    if (cfg_.num_layers <= 0) {
+        err = "DFlash2: hidden_size, intermediate_size, num_layers, num_attention_heads, and num_key_value_heads must be positive";
+        unload();
+        return false;
+    }
 
     cfg_.no_rope_layers.assign((size_t)cfg_.num_layers, false);
     for (int idx : json_int_array(cfg_s, "no_rope_layers")) {
@@ -799,19 +813,6 @@ bool NcDFlash2::load(const std::string& dir, int max_ctx, int dev_id, std::strin
         cfg_.layer_is_full[i] = (ltypes[i] == "full_attention");
     }
 
-    SafetensorsDir st;
-    if (!st.open(dir, err)) return false;
-
-    impl_ = new Impl();
-    impl_->dev_id = dev_id;
-    cudaSetDevice(dev_id);
-    const char* q8_env = std::getenv("STRATA_NC_DFLASH2_Q8");
-    impl_->use_q8 = (q8_env && std::atoi(q8_env) != 0);
-    impl_->full_cap = std::min(std::max(max_ctx, cfg_.sliding_window), 16384);
-
-    size_t fb0 = 0, tb = 0;
-    cudaMemGetInfo(&fb0, &tb);
-
     const int H = cfg_.hidden_size;
     const int I = cfg_.intermediate_size;
     const int NH = cfg_.num_attention_heads;
@@ -821,15 +822,110 @@ bool NcDFlash2::load(const std::string& dir, int max_ctx, int dev_id, std::strin
     const int L = cfg_.num_layers;
     const int n_taps = (int)cfg_.target_layer_ids.size();
 
-    if (!quant_upload_df2_mat(st, impl_->dev_allocs, {"fc.weight"}, {H}, n_taps * H, impl_->fc, impl_->use_q8, err)) return false;
-    if (!upload_df2_bf16(st, impl_->dev_allocs, "hidden_norm.weight", H, impl_->hidden_norm_w, err)) return false;
-    if (!upload_df2_bf16(st, impl_->dev_allocs, "norm.weight", H, impl_->final_norm_w, err)) return false;
-    if (!quant_upload_df2_mat(st, impl_->dev_allocs, {"candidate_selector.hidden_projection.weight"}, {cfg_.selector_rank}, H, impl_->hidden_proj, impl_->use_q8, err)) return false;
+    if (HD != 128) {
+        err = "DFlash2: head_dim must be 128 (kernel tile size)";
+        unload();
+        return false;
+    }
+    if (H <= 0 || I <= 0 || L <= 0 || NH <= 0 || NKV <= 0) {
+        err = "DFlash2: hidden_size, intermediate_size, num_layers, num_attention_heads, and num_key_value_heads must be positive";
+        unload();
+        return false;
+    }
+    if (NH % NKV != 0) {
+        err = "DFlash2: num_attention_heads must be divisible by num_key_value_heads";
+        unload();
+        return false;
+    }
+    if (B < 2) {
+        err = "DFlash2: block_size must be >= 2";
+        unload();
+        return false;
+    }
+    if (cfg_.vocab_size <= 0) {
+        err = "DFlash2: vocab_size must be positive";
+        unload();
+        return false;
+    }
+    if (cfg_.selector_rank <= 0 || cfg_.selector_rank > 256) {
+        err = "DFlash2: selector_rank must be in 1..256";
+        unload();
+        return false;
+    }
+    if (cfg_.conv_kernel_size <= 0 || cfg_.conv_group_size <= 0) {
+        err = "DFlash2: conv_kernel_size and conv_group_size must be positive";
+        unload();
+        return false;
+    }
+    if (H % cfg_.conv_group_size != 0) {
+        err = "DFlash2: hidden_size must be divisible by conv_group_size";
+        unload();
+        return false;
+    }
+    if (n_taps <= 0) {
+        err = "DFlash2: target_layer_ids must be non-empty";
+        unload();
+        return false;
+    }
+    if (cfg_.sliding_window <= 0) {
+        err = "DFlash2: sliding_window must be positive";
+        unload();
+        return false;
+    }
+    if (cfg_.layer_is_full.size() != (size_t)L || cfg_.no_rope_layers.size() != (size_t)L) {
+        err = "DFlash2: per-layer config vector size mismatch";
+        unload();
+        return false;
+    }
+
+    SafetensorsDir st;
+    if (!st.open(dir, err)) {
+        unload();
+        return false;
+    }
+
+    impl_ = new Impl();
+    impl_->dev_id = dev_id;
+    cudaSetDevice(dev_id);
+    const char* q8_env = std::getenv("STRATA_NC_DFLASH2_Q8");
+    impl_->use_q8 = (q8_env && std::atoi(q8_env) != 0);
+    impl_->full_cap = std::min(std::max(max_ctx, cfg_.sliding_window), 16384);
+    if (impl_->full_cap <= 0) {
+        err = "DFlash2: computed KV capacity is zero";
+        unload();
+        return false;
+    }
+
+    size_t fb0 = 0, tb = 0;
+    cudaMemGetInfo(&fb0, &tb);
+
+    if (!quant_upload_df2_mat(st, impl_->dev_allocs, {"fc.weight"}, {H}, n_taps * H, impl_->fc, impl_->use_q8, err)) {
+        unload();
+        return false;
+    }
+    if (!upload_df2_bf16(st, impl_->dev_allocs, "hidden_norm.weight", H, impl_->hidden_norm_w, err)) {
+        unload();
+        return false;
+    }
+    if (!upload_df2_bf16(st, impl_->dev_allocs, "norm.weight", H, impl_->final_norm_w, err)) {
+        unload();
+        return false;
+    }
+    if (!quant_upload_df2_mat(st, impl_->dev_allocs, {"candidate_selector.hidden_projection.weight"}, {cfg_.selector_rank}, H, impl_->hidden_proj, impl_->use_q8, err)) {
+        unload();
+        return false;
+    }
 
     impl_->pred_cb.resize((size_t)cfg_.vocab_size * cfg_.selector_rank);
     impl_->succ_cb.resize((size_t)cfg_.vocab_size * cfg_.selector_rank);
-    if (!st.read_bf16("candidate_selector.predecessor_codebook", impl_->pred_cb.data(), impl_->pred_cb.size(), err)) return false;
-    if (!st.read_bf16("candidate_selector.successor_codebook", impl_->succ_cb.data(), impl_->succ_cb.size(), err)) return false;
+    if (!st.read_bf16("candidate_selector.predecessor_codebook", impl_->pred_cb.data(), impl_->pred_cb.size(), err)) {
+        unload();
+        return false;
+    }
+    if (!st.read_bf16("candidate_selector.successor_codebook", impl_->succ_cb.data(), impl_->succ_cb.size(), err)) {
+        unload();
+        return false;
+    }
 
     impl_->layers.resize((size_t)L);
     const int groups = H / cfg_.conv_group_size;
@@ -837,48 +933,144 @@ bool NcDFlash2::load(const std::string& dir, int max_ctx, int dev_id, std::strin
     for (int l = 0; l < L; ++l) {
         auto& ly = impl_->layers[(size_t)l];
         std::string p = "layers." + std::to_string(l) + ".";
-        if (!upload_df2_bf16(st, impl_->dev_allocs, p + "input_layernorm.weight", H, ly.in_norm, err)) return false;
-        if (!upload_df2_bf16(st, impl_->dev_allocs, p + "post_attention_layernorm.weight", H, ly.post_norm, err)) return false;
-        if (!upload_df2_bf16(st, impl_->dev_allocs, p + "self_attn.q_norm.weight", HD, ly.q_norm, err)) return false;
-        if (!upload_df2_bf16(st, impl_->dev_allocs, p + "self_attn.k_norm.weight", HD, ly.k_norm, err)) return false;
-        if (!upload_df2_bf16(st, impl_->dev_allocs, p + "attention_conv.base_kernel", (size_t)2 * cfg_.conv_kernel_size * H, ly.attn_conv_base, err)) return false;
-        if (!upload_df2_bf16(st, impl_->dev_allocs, p + "mlp_conv.base_kernel", (size_t)2 * cfg_.conv_kernel_size * H, ly.mlp_conv_base, err)) return false;
+        if (!upload_df2_bf16(st, impl_->dev_allocs, p + "input_layernorm.weight", H, ly.in_norm, err)) {
+            unload();
+            return false;
+        }
+        if (!upload_df2_bf16(st, impl_->dev_allocs, p + "post_attention_layernorm.weight", H, ly.post_norm, err)) {
+            unload();
+            return false;
+        }
+        if (!upload_df2_bf16(st, impl_->dev_allocs, p + "self_attn.q_norm.weight", HD, ly.q_norm, err)) {
+            unload();
+            return false;
+        }
+        if (!upload_df2_bf16(st, impl_->dev_allocs, p + "self_attn.k_norm.weight", HD, ly.k_norm, err)) {
+            unload();
+            return false;
+        }
+        if (!upload_df2_bf16(st, impl_->dev_allocs, p + "attention_conv.base_kernel", (size_t)2 * cfg_.conv_kernel_size * H, ly.attn_conv_base, err)) {
+            unload();
+            return false;
+        }
+        if (!upload_df2_bf16(st, impl_->dev_allocs, p + "mlp_conv.base_kernel", (size_t)2 * cfg_.conv_kernel_size * H, ly.mlp_conv_base, err)) {
+            unload();
+            return false;
+        }
 
-        if (!quant_upload_df2_mat(st, impl_->dev_allocs, {p + "attention_conv.kernel_projection.weight"}, {dyn_rows}, H, ly.attn_conv_proj, impl_->use_q8, err)) return false;
-        if (!quant_upload_df2_mat(st, impl_->dev_allocs, {p + "mlp_conv.kernel_projection.weight"}, {dyn_rows}, H, ly.mlp_conv_proj, impl_->use_q8, err)) return false;
+        if (!quant_upload_df2_mat(st, impl_->dev_allocs, {p + "attention_conv.kernel_projection.weight"}, {dyn_rows}, H, ly.attn_conv_proj, impl_->use_q8, err)) {
+            unload();
+            return false;
+        }
+        if (!quant_upload_df2_mat(st, impl_->dev_allocs, {p + "mlp_conv.kernel_projection.weight"}, {dyn_rows}, H, ly.mlp_conv_proj, impl_->use_q8, err)) {
+            unload();
+            return false;
+        }
         if (!quant_upload_df2_mat(st, impl_->dev_allocs,
                 {p + "self_attn.q_proj.weight", p + "self_attn.k_proj.weight", p + "self_attn.v_proj.weight"},
-                {NH * HD, NKV * HD, NKV * HD}, H, ly.qkv_proj, impl_->use_q8, err)) return false;
-        if (!quant_upload_df2_mat(st, impl_->dev_allocs, {p + "self_attn.o_proj.weight"}, {H}, NH * HD, ly.o_proj, impl_->use_q8, err)) return false;
-        if (!quant_upload_df2_mat(st, impl_->dev_allocs, {p + "mlp.gate_proj.weight", p + "mlp.up_proj.weight"}, {I, I}, H, ly.gate_up_proj, impl_->use_q8, err)) return false;
-        if (!quant_upload_df2_mat(st, impl_->dev_allocs, {p + "mlp.down_proj.weight"}, {H}, I, ly.down_proj, impl_->use_q8, err)) return false;
+                {NH * HD, NKV * HD, NKV * HD}, H, ly.qkv_proj, impl_->use_q8, err)) {
+            unload();
+            return false;
+        }
+        if (!quant_upload_df2_mat(st, impl_->dev_allocs, {p + "self_attn.o_proj.weight"}, {H}, NH * HD, ly.o_proj, impl_->use_q8, err)) {
+            unload();
+            return false;
+        }
+        if (!quant_upload_df2_mat(st, impl_->dev_allocs, {p + "mlp.gate_proj.weight", p + "mlp.up_proj.weight"}, {I, I}, H, ly.gate_up_proj, impl_->use_q8, err)) {
+            unload();
+            return false;
+        }
+        if (!quant_upload_df2_mat(st, impl_->dev_allocs, {p + "mlp.down_proj.weight"}, {H}, I, ly.down_proj, impl_->use_q8, err)) {
+            unload();
+            return false;
+        }
 
         const int cap = cfg_.layer_is_full[(size_t)l] ? impl_->full_cap : cfg_.sliding_window;
-        if (!(ly.k_cache = impl_->alloc<__half>((size_t)cap * NKV * HD, err))) return false;
-        if (!(ly.v_cache = impl_->alloc<__half>((size_t)cap * NKV * HD, err))) return false;
+        if (!(ly.k_cache = impl_->alloc<__half>((size_t)cap * NKV * HD, err))) {
+            unload();
+            return false;
+        }
+        if (!(ly.v_cache = impl_->alloc<__half>((size_t)cap * NKV * HD, err))) {
+            unload();
+            return false;
+        }
     }
 
     const int ctx_chunk = 512;
-    if (!(impl_->d_h       = impl_->alloc<__nv_bfloat16>((size_t)B * H, err))) return false;
-    if (!(impl_->d_x       = impl_->alloc<__nv_bfloat16>((size_t)B * H, err))) return false;
-    if (!(impl_->d_xc      = impl_->alloc<__nv_bfloat16>((size_t)B * H, err))) return false;
-    if (!(impl_->d_dyn     = impl_->alloc<__nv_bfloat16>((size_t)B * dyn_rows, err))) return false;
-    if (!(impl_->d_qkv     = impl_->alloc<__nv_bfloat16>((size_t)ctx_chunk * (NH + 2 * NKV) * HD, err))) return false;
-    if (!(impl_->d_q       = impl_->alloc<__nv_bfloat16>((size_t)B * NH * HD, err))) return false;
-    if (!(impl_->d_attn_o  = impl_->alloc<__nv_bfloat16>((size_t)B * NH * HD, err))) return false;
-    if (!(impl_->d_o       = impl_->alloc<__nv_bfloat16>((size_t)B * H, err))) return false;
-    if (!(impl_->d_gate_up = impl_->alloc<__nv_bfloat16>((size_t)B * 2 * I, err))) return false;
-    if (!(impl_->d_inter   = impl_->alloc<__nv_bfloat16>((size_t)B * I, err))) return false;
-    if (!(impl_->d_ctx_h   = impl_->alloc<__nv_bfloat16>((size_t)ctx_chunk * H, err))) return false;
+    if (!(impl_->d_h       = impl_->alloc<__nv_bfloat16>((size_t)B * H, err))) {
+        unload();
+        return false;
+    }
+    if (!(impl_->d_x       = impl_->alloc<__nv_bfloat16>((size_t)B * H, err))) {
+        unload();
+        return false;
+    }
+    if (!(impl_->d_xc      = impl_->alloc<__nv_bfloat16>((size_t)B * H, err))) {
+        unload();
+        return false;
+    }
+    if (!(impl_->d_dyn     = impl_->alloc<__nv_bfloat16>((size_t)B * dyn_rows, err))) {
+        unload();
+        return false;
+    }
+    if (!(impl_->d_qkv     = impl_->alloc<__nv_bfloat16>((size_t)ctx_chunk * (NH + 2 * NKV) * HD, err))) {
+        unload();
+        return false;
+    }
+    if (!(impl_->d_q       = impl_->alloc<__nv_bfloat16>((size_t)B * NH * HD, err))) {
+        unload();
+        return false;
+    }
+    if (!(impl_->d_attn_o  = impl_->alloc<__nv_bfloat16>((size_t)B * NH * HD, err))) {
+        unload();
+        return false;
+    }
+    if (!(impl_->d_o       = impl_->alloc<__nv_bfloat16>((size_t)B * H, err))) {
+        unload();
+        return false;
+    }
+    if (!(impl_->d_gate_up = impl_->alloc<__nv_bfloat16>((size_t)B * 2 * I, err))) {
+        unload();
+        return false;
+    }
+    if (!(impl_->d_inter   = impl_->alloc<__nv_bfloat16>((size_t)B * I, err))) {
+        unload();
+        return false;
+    }
+    if (!(impl_->d_ctx_h   = impl_->alloc<__nv_bfloat16>((size_t)ctx_chunk * H, err))) {
+        unload();
+        return false;
+    }
     // Scratch for prefill fc.weight [3072, 15360] + A[512, 15360] + C[512, 3072]
     const size_t deq_elems = (size_t)H * (n_taps * H) + (size_t)ctx_chunk * (n_taps * H + H);
-    if (!(impl_->d_deq     = impl_->alloc<__nv_bfloat16>(deq_elems, err))) return false;
-    if (!(impl_->d_k_blk   = impl_->alloc<__half>((size_t)B * NKV * HD, err))) return false;
-    if (!(impl_->d_v_blk   = impl_->alloc<__half>((size_t)B * NKV * HD, err))) return false;
-    if (!(impl_->d_logits  = impl_->alloc<float>((size_t)B * cfg_.vocab_size, err))) return false;
-    if (!(impl_->d_hp      = impl_->alloc<float>((size_t)B * cfg_.selector_rank, err))) return false;
-    if (!(impl_->d_top32_ids  = impl_->alloc<int32_t>((size_t)B * 32, err))) return false;
-    if (!(impl_->d_top32_vals = impl_->alloc<float>((size_t)B * 32, err))) return false;
+    if (!(impl_->d_deq     = impl_->alloc<__nv_bfloat16>(deq_elems, err))) {
+        unload();
+        return false;
+    }
+    if (!(impl_->d_k_blk   = impl_->alloc<__half>((size_t)B * NKV * HD, err))) {
+        unload();
+        return false;
+    }
+    if (!(impl_->d_v_blk   = impl_->alloc<__half>((size_t)B * NKV * HD, err))) {
+        unload();
+        return false;
+    }
+    if (!(impl_->d_logits  = impl_->alloc<float>((size_t)B * cfg_.vocab_size, err))) {
+        unload();
+        return false;
+    }
+    if (!(impl_->d_hp      = impl_->alloc<float>((size_t)B * cfg_.selector_rank, err))) {
+        unload();
+        return false;
+    }
+    if (!(impl_->d_top32_ids  = impl_->alloc<int32_t>((size_t)B * 32, err))) {
+        unload();
+        return false;
+    }
+    if (!(impl_->d_top32_vals = impl_->alloc<float>((size_t)B * 32, err))) {
+        unload();
+        return false;
+    }
 
     size_t fb1 = 0;
     cudaMemGetInfo(&fb1, &tb);
@@ -933,6 +1125,12 @@ bool NcDFlash2::draft(int anchor_token, int anchor_pos, const __nv_bfloat16* d_a
     const int ks = cfg_.conv_kernel_size;
     const int gs = cfg_.conv_group_size;
     const int k_draft = std::min(verify_k, B - 1);
+    const bool use_shortlist = (d_draft_vocab_ids != nullptr && h_draft_vocab_ids != nullptr && output_w.qtype == NcQuantType::Q8_P);
+
+    if (k_draft <= 0 || output_w.K != H) return false;
+    const int V_eff_early = use_shortlist ? draft_V : output_w.N;
+    if (V_eff_early <= 0 || V_eff_early > cfg_.vocab_size) return false;
+    if (use_shortlist && (draft_V <= 0 || draft_V > cfg_.vocab_size)) return false;
 
     k_df2_init_emb<<<(B * H + 255) / 256, 256, 0, stream>>>(d_anchor_emb, d_mask_emb, impl_->d_h, B, H);
 
@@ -972,8 +1170,7 @@ bool NcDFlash2::draft(int anchor_token, int anchor_pos, const __nv_bfloat16* d_a
     nc_rmsnorm_bf16(impl_->d_h + H, impl_->final_norm_w, impl_->d_x, k_draft, H, cfg_.rms_norm_eps, stream);
     df2_linear(cublas, impl_->d_x, impl_->hidden_proj, impl_->d_hp, k_draft, impl_->d_deq, stream);
 
-    const bool use_shortlist = (d_draft_vocab_ids != nullptr && h_draft_vocab_ids != nullptr && output_w.qtype == NcQuantType::Q8_P);
-    const int V_eff = use_shortlist ? draft_V : output_w.N;
+    const int V_eff = V_eff_early;
     if (use_shortlist) {
         nc_q8p_indexed_linear_f32(impl_->d_x, output_w, d_draft_vocab_ids, V_eff, impl_->d_logits, k_draft, stream);
     } else {
@@ -989,21 +1186,32 @@ bool NcDFlash2::draft(int anchor_token, int anchor_pos, const __nv_bfloat16* d_a
     std::vector<int32_t> h_ids((size_t)k_draft * 32);
     std::vector<float> h_vals((size_t)k_draft * 32);
     std::vector<float> h_hp((size_t)k_draft * cfg_.selector_rank);
-    cudaMemcpyAsync(h_ids.data(), impl_->d_top32_ids, h_ids.size() * sizeof(int32_t), cudaMemcpyDeviceToHost, stream);
-    cudaMemcpyAsync(h_vals.data(), impl_->d_top32_vals, h_vals.size() * sizeof(float), cudaMemcpyDeviceToHost, stream);
-    cudaMemcpyAsync(h_hp.data(), impl_->d_hp, h_hp.size() * sizeof(float), cudaMemcpyDeviceToHost, stream);
-    cudaStreamSynchronize(stream);
+    auto draft_cuda_fail = [&]() {
+        out_drafts.clear();
+        if (out_probs) out_probs->clear();
+        return false;
+    };
+    cudaError_t ce = cudaMemcpyAsync(h_ids.data(), impl_->d_top32_ids, h_ids.size() * sizeof(int32_t), cudaMemcpyDeviceToHost, stream);
+    if (ce != cudaSuccess) return draft_cuda_fail();
+    ce = cudaMemcpyAsync(h_vals.data(), impl_->d_top32_vals, h_vals.size() * sizeof(float), cudaMemcpyDeviceToHost, stream);
+    if (ce != cudaSuccess) return draft_cuda_fail();
+    ce = cudaMemcpyAsync(h_hp.data(), impl_->d_hp, h_hp.size() * sizeof(float), cudaMemcpyDeviceToHost, stream);
+    if (ce != cudaSuccess) return draft_cuda_fail();
+    ce = cudaStreamSynchronize(stream);
+    if (ce != cudaSuccess) return draft_cuda_fail();
+    ce = cudaGetLastError();
+    if (ce != cudaSuccess) return draft_cuda_fail();
 
     const int rank = cfg_.selector_rank;
     int pred = anchor_token;
     float cum_p = 1.0f;
     out_drafts.reserve((size_t)k_draft);
     if (out_probs) out_probs->reserve((size_t)k_draft);
+    std::vector<float> q_vec((size_t)rank);
 
     for (int i = 0; i < k_draft; ++i) {
         const uint16_t* pred_row = impl_->pred_cb.data() + (size_t)std::clamp(pred, 0, cfg_.vocab_size - 1) * rank;
         const float* hp_i = h_hp.data() + (size_t)i * rank;
-        float q_vec[256];
         for (int r = 0; r < rank; ++r) {
             uint32_t u = (uint32_t)pred_row[r] << 16;
             float f; std::memcpy(&f, &u, 4);
