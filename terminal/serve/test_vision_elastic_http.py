@@ -42,10 +42,14 @@ class EncoderFailureHTTP(unittest.TestCase):
                                      {'Content-Type': 'application/json'})
         return urllib.request.urlopen(req, timeout=10)
 
+    # Valid 1x1 transparent PNG so Vision.normalize() passes even when Pillow is installed.
+    PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+    PNG_URL = 'data:image/png;base64,' + PNG_B64
+
     @staticmethod
     def chat_picture():
         return {'model': 'm', 'max_tokens': 8, 'messages': [{'role': 'user', 'content': [
-            {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,eA=='}}]}]}
+            {'type': 'image_url', 'image_url': {'url': EncoderFailureHTTP.PNG_URL}}]}]}
 
     def fail_with(self, error_type):
         def fail():
@@ -65,9 +69,9 @@ class EncoderFailureHTTP(unittest.TestCase):
         cases = [
             ('/v1/chat/completions', self.chat_picture()),
             ('/v1/messages', {'model': 'm', 'max_tokens': 8, 'messages': [{'role': 'user', 'content': [
-                {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/png', 'data': 'eA=='}}]}]}),
+                {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/png', 'data': self.PNG_B64}}]}]}),
             ('/v1/responses', {'model': 'm', 'max_output_tokens': 8, 'input': [{'role': 'user', 'content': [
-                {'type': 'input_image', 'image_url': 'data:image/png;base64,eA=='}]}]}),
+                {'type': 'input_image', 'image_url': self.PNG_URL}]}]}),
         ]
         for error_type in (RuntimeError, OSError):
             self.fail_with(error_type)
@@ -116,9 +120,9 @@ class EncoderFailureHTTP(unittest.TestCase):
             cases = [
                 ('/v1/chat/completions', self.chat_picture()),
                 ('/v1/messages', {'model': 'm', 'max_tokens': 8, 'messages': [{'role': 'user', 'content': [
-                    {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/png', 'data': 'eA=='}}]}]}),
+                    {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/png', 'data': self.PNG_B64}}]}]}),
                 ('/v1/responses', {'model': 'm', 'max_output_tokens': 8, 'input': [{'role': 'user', 'content': [
-                    {'type': 'input_image', 'image_url': 'data:image/png;base64,eA=='}]}]}),
+                    {'type': 'input_image', 'image_url': self.PNG_URL}]}]}),
             ]
             for path, body in cases:
                 for stream in (False, True):
