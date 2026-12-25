@@ -23,7 +23,7 @@ const cases = {
     assert.equal(H.chatTitle({title: "", messages: [user("x".repeat(100))]}).length, H.TITLE_MAX);
     assert.equal(H.chatTitle({title: "", messages: []}), "New chat");
     assert.equal(H.chatTitle({title: "", messages: []}, "Neuer Chat"), "Neuer Chat", "the caller's word for an unnamed chat");
-    const now = Date.UTC(2026, 9, 26, 12), day = 86400000;
+    const now = new Date(2026, 9, 26, 14).getTime(), day = 86400000;
     const keys = [0, 0.4, 1.5, 5, 20, 40].map((d) => H.groupKey(now - d * day, now));
     assert.deepEqual(keys, ["today", "today", "yesterday", "week", "month", "older"]);
     const a = H.newChat(1, 0.5), b = H.newChat(2, 0.5);
