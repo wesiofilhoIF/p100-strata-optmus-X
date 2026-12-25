@@ -99,6 +99,10 @@ class Base(unittest.TestCase):
         p = mock.patch.object(access, "lan_ips", return_value=["192.168.1.5"])
         p.start()
         self.addCleanup(p.stop)
+        if os.environ.get("TERM") == "dumb":
+            p = mock.patch.dict(os.environ, {"TERM": "xterm-256color"})
+            p.start()
+            self.addCleanup(p.stop)
 
     def run_app(self, coro, ctx=None, auto_run=False):
         ctx = ctx or make_ctx()
