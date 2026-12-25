@@ -531,7 +531,8 @@ class Flags(unittest.TestCase):
                 os.chdir(previous)
 
     def test_bad_values_are_refused_in_plain_words(self):
-        for argv in (("--effort", "medium"), ("--effort", "lots"), ("--loop", "maybe"), ("--ple", "q5")):
+        self.assertEqual(self.parse("--effort", "medium").effort, "medium")
+        for argv in (("--effort", "turbo"), ("--effort", "lots"), ("--loop", "maybe"), ("--ple", "q5")):
             with self.assertRaises(SystemExit):
                 with mock.patch("sys.stderr"):
                     self.parse(*argv)
