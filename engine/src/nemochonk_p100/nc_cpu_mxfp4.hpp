@@ -74,6 +74,8 @@ public:
     CpuMxfp4Pool& operator=(const CpuMxfp4Pool&) = delete;
 
     int num_threads() const { return num_threads_; }
+    bool use_q8() const noexcept { return use_q8_; }
+    void set_use_q8(bool enabled) noexcept { use_q8_ = enabled && use_avx2_; }
 
     // Fast grouped execution (1..8 tokens per expert read): supports MXFP4 + K-quants + S4_K + S3_K + S2_K!
     void run_groups(const CpuExpertGroup* groups, int n_groups,
@@ -98,6 +100,7 @@ private:
 
     int num_threads_ = 1;
     bool use_avx2_ = false;
+    bool use_q8_ = false;
     std::vector<std::thread> workers_;
     std::atomic<bool> stop_{false};
     std::atomic<uint64_t> epoch_{0};

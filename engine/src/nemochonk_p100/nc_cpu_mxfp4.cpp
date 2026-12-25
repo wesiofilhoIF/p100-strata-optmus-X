@@ -829,6 +829,7 @@ float nc_kquant_dot_q8_1_cpu(NcQuantType qt, const uint8_t* row, const NcCpuActQ
 
 CpuMxfp4Pool::CpuMxfp4Pool(int num_threads) {
     use_avx2_ = nc_cpu_has_avx2();
+    use_q8_ = mxfp4_cpu_q8_enabled(use_avx2_);
     if (num_threads <= 0) {
         int hc = static_cast<int>(std::thread::hardware_concurrency());
         num_threads_ = std::max(1, hc > 4 ? hc - 2 : hc);
@@ -1011,7 +1012,7 @@ void CpuMxfp4Pool::run_single_range(int tid) {
 
             if (grp.fmt == ExpertFmt::MXFP4) {
 #if defined(NC_HAVE_AVX2_TU)
-                if (mxfp4_cpu_q8_enabled(use_avx2_)) {
+                if (use_q8_) {
                     const size_t kq_per_H = static_cast<size_t>(H >> 5);
                     if (cnt == 1) {
                         const NcCpuActQ8_1* act = kq_x_q8_.data() + static_cast<size_t>(grp.token_idx[0]) * kq_per_H;
@@ -1394,7 +1395,7 @@ void CpuMxfp4Pool::run_single_range(int tid) {
 
             if (grp.fmt == ExpertFmt::MXFP4) {
 #if defined(NC_HAVE_AVX2_TU)
-                if (mxfp4_cpu_q8_enabled(use_avx2_)) {
+                if (use_q8_) {
                     const size_t kq_per_I = static_cast<size_t>(I >> 5);
                     if (cnt == 1) {
                         const NcCpuActQ8_1* act = kq_inter_q8_.data() + static_cast<size_t>(ioff) * kq_per_I;
@@ -1562,7 +1563,7 @@ void CpuMxfp4Pool::run_groups(const CpuExpertGroup* groups, int n_groups,
     int total_toks = 0;
     has_sk_groups_ = false;
     has_kq_groups_ = false;
-    const bool use_mxfp4_q8 = mxfp4_cpu_q8_enabled(use_avx2_);
+    const bool use_mxfp4_q8 = use_q8_;
     bool can_fused_sparse = use_mxfp4_q8 && ((inter_dim & 31) == 0) && ((latent_dim & 31) == 0);
     for (int g = 0; g < n_groups; ++g) {
         grp_inter_off_[static_cast<size_t>(g)] = total_toks;
