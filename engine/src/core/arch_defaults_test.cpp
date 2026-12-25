@@ -550,7 +550,13 @@ int main() {
         apply_arch_defaults("gfx1103", false);
         CHECK(std::getenv("STRATA_PF_FUSED") == nullptr);       // a mixed box (iGPU + dGPU)
         apply_arch_defaults("gfx1201", false);
-        CHECK(std::getenv("STRATA_PF_FUSED") == nullptr);
+        // gfx12 gets STRATA_PF_FUSED=1 from gfx12_value_changing_env (not igpu_fused_prompt_default)
+        CHECK(std::getenv("STRATA_PF_FUSED") != nullptr && std::string(std::getenv("STRATA_PF_FUSED")) == "1");
+        unset("STRATA_PF_FUSED");
+        put("STRATA_GFX12_WMMA_DEFAULTS", "0");
+        apply_arch_defaults("gfx1201", false);
+        CHECK(std::getenv("STRATA_PF_FUSED") == nullptr);       // with gfx12 WMMA defaults off, igpu path does not fire
+        unset("STRATA_GFX12_WMMA_DEFAULTS");
         apply_arch_defaults("gfx1152", true);
         CHECK(std::getenv("STRATA_PF_FUSED") == nullptr);
         apply_arch_defaults("gfx1103", true);
@@ -562,7 +568,8 @@ int main() {
         apply_arch_defaults("gfx1150", true);
         CHECK(std::getenv("STRATA_PF_FUSED") != nullptr && std::string(std::getenv("STRATA_PF_FUSED")) == "1");
         unset("STRATA_PF_FUSED");
-        for (const char* k : {"STRATA_HIP_WMMA", "STRATA_PF_GEMM", "STRATA_PA_FAST", "STRATA_SELECT_WMMA", "STRATA_HC_UPMIX"}) unset(k);
+        for (const char* k : {"STRATA_HIP_WMMA", "STRATA_PF_GEMM", "STRATA_PA_FAST", "STRATA_SELECT_WMMA", "STRATA_HC_UPMIX",
+                              "STRATA_PF_F16", "STRATA_PF_DM16", "STRATA_PF_P1A", "STRATA_PF_P1A_L2", "STRATA_HIP_FAST_DEC"}) unset(k);
     }
 #endif
     // STRATA_HIP_PROMPT_F16 (gemm.cu prompt_f16): "1" = on anywhere, any other set value = off (the way back), unset = on for the Linux integrated 780M and
