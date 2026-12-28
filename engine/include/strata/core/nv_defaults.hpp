@@ -14,8 +14,8 @@
 //                        (sm75_tensor_core_card)
 //   STRATA_SM70_PERF=0   turns the sm_70 table off (Volta: Tesla V100 / Titan V / Quadro GV100; also off under STRATA_DEFAULTS=026)
 //   STRATA_SM60_PERF=0   turns the sm_60 table off (Pascal GP100: Tesla P100)
-//   STRATA_P100_PREFILL_FAST=1  (opt-in, default off, sm_60 only) also sets STRATA_PF_FUSE_COMBINE_WRITE / PF_FUSE_INJECT / PF_SG_DOT /
-//                        RESIDENT_PLAN_FAST = 1, the prompt switches of the P100 Special-Kernels presets.  Not measured on a card yet.
+//   STRATA_P100_PREFILL_FAST=0  (sm_60 only) turns off STRATA_PF_FUSE_COMBINE_WRITE / PF_FUSE_INJECT / PF_SG_DOT /
+//                        RESIDENT_PLAN_FAST; on by default on GP100 (explicit =1 keeps them even with STRATA_SM60_PERF=0).
 //   STRATA_SM121_PERF=0  turns the sm_121 table off (GB10: NVIDIA DGX Spark; new in 0.2.7.1, also off under STRATA_DEFAULTS=026).  Its
 //                        switches are measured speed settings, not bit-exact ones: the fused prompt kernels and the FP4-activation NVFP4
 //                        prompt round differently from the paths they replace (24 of 24 greedy answers identical; no KL run yet).

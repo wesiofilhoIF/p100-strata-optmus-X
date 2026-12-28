@@ -1525,6 +1525,8 @@ bool hgemm_sm60_takes_dense(int mode, int64_t T, int64_t N, int64_t K) {
     if (mode >= 3) {
         if ((N == 320 && K == 10240) || (N == 10240 && K == 320)) return T >= 256;
         if ((N == 256 && K == 8192) || (N == 8192 && K == 256)) return T >= 256;     // q4_lite HC down/up
+        if (K == 2048 && N == 512) return T >= 256;                                   // q4_lite attn_k/v, shared gate/up
+        if (N == 2048 && K == 512) return T >= 256;                                   // q4_lite shared down
     }
     return false;
 }
@@ -1740,7 +1742,9 @@ void Gemm::bf16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64
         // weight is converted in tiles of N rows (the whole weight when it fits, as before) and X in slices; a card with
         // no room even for a tile says so.  A single output row stays cuBLAS's GEMV for path 1 (faster than the
         // conversions).  Every tile is a disjoint block of Y, so each gets the caller's beta.
-        const int mult = path == 2 ? 2 : 1;   // 2-byte elements per converted value
+        const bool pascal_hgemm = (path == 2 && kPascalPath && beta == 0.0f &&
+                                   hgemm_sm60_takes_dense(hgemm_sm60_mode(), T, N, K));
+        const int mult = (path == 2 && !pascal_hgemm) ? 2 : 1;   // 2-byte elements per converted value
         int64_t w_rows = N;
         int64_t x_rows = std::max<int64_t>(1, std::min<int64_t>(T, kXSliceElems / K));
         bool fit = false;
@@ -1754,13 +1758,13 @@ void Gemm::bf16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64
             std::fprintf(stderr, "prefill gemm: no GPU memory left for the %s conversion buffers of a %lld x %lld BF16 weight "
                                  "(Pascal cards run the BF16 products through them); free VRAM on this card: raise "
                                  "--vram-reserve-mib, lower --max-context or --kv-resident, or give it fewer layers\n",
-                         "FP32", (long long) N, (long long) K);
+                         pascal_hgemm ? "FP16" : "FP32", (long long) N, (long long) K);
             std::exit(1);
         }
         if (fit) {
             for (int64_t n0 = 0; n0 < N; n0 += w_rows) {
                 const int64_t nn = std::min<int64_t>(w_rows, N - n0);
-                if (path == 2) {
+                if (path == 2 && !pascal_hgemm) {
 #if defined(STRATA_EXPERIMENTAL_SM60)
                     float* const wf = reinterpret_cast<float*>(tc_w_);
                     float* const xf = reinterpret_cast<float*>(tc_x_);
@@ -1954,8 +1958,10 @@ void Gemm::f16_impl(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, i
     if (const int hm = beta == 0.0f ? hgemm_sm60_mode() : 0;
         hm > 0 && N <= 16384 && (N & 7) == 0 && (ldy & 3) == 0 && ((uintptr_t) Y & 15u) == 0) {
         const __half ha1 = __float2half(1.0f), hb0 = __float2half(0.0f);
+        bool took_moe = false;
         if (!from_native) {
             if (int S = hgemm_sm60_moe_splitk(hm, T, N, K); S > 0) {
+                took_moe = true;
                 if (cublasHandle_t h0 = (cublasHandle_t) ensure_handle_nows(); h0 != nullptr) {
                     static bool said_moe = false;
                     if (!said_moe) {
@@ -1999,7 +2005,8 @@ void Gemm::f16_impl(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, i
                     return;
                 }
             }
-        } else if (hgemm_sm60_takes_dense(hm, T, N, K)) {
+        }
+        if (!took_moe && hgemm_sm60_takes_dense(hm, T, N, K)) {
             static bool said_h = false;
             if (!said_h) {
                 said_h = true;

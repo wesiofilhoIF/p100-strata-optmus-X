@@ -369,9 +369,10 @@ std::vector<std::pair<std::string, std::string>> nv_default_env(int major, int m
             {"STRATA_HMMA_GROUPED", "1"},
         };
     } else if (ac == NvArchClass::PascalGp100) {
-        // STRATA_P100_PREFILL_FAST=1 (fork-only, opt-in, default off): the prompt/verify switches of the P100 Special-Kernels presets.
-        // Applied before the SM60_PERF early return, so SM60_PERF=0 keeps them; a switch the user set is kept.
-        const bool fast = !off("STRATA_P100_PREFILL_FAST") && std::getenv("STRATA_P100_PREFILL_FAST") != nullptr;
+        // STRATA_P100_PREFILL_FAST: on by default on GP100 (unset or !=0); =0 turns off these four prompt switches.
+        // With STRATA_SM60_PERF=0, explicit STRATA_P100_PREFILL_FAST=1 still applies them; a switch the user set is kept.
+        const bool fast_explicit = !off("STRATA_P100_PREFILL_FAST") && std::getenv("STRATA_P100_PREFILL_FAST") != nullptr;
+        const bool fast_allowed = !off("STRATA_P100_PREFILL_FAST");
         const std::vector<std::pair<std::string, std::string>> fast_sw = {
             {"STRATA_PF_FUSE_COMBINE_WRITE", "1"},
             {"STRATA_PF_FUSE_INJECT", "1"},
@@ -385,7 +386,7 @@ std::vector<std::pair<std::string, std::string>> nv_default_env(int major, int m
             {"STRATA_NVFP4_AVX2_PACKED", "1"},
         };
         if (off("STRATA_SM60_PERF")) {
-            if (fast) t.insert(t.end(), fast_sw.begin(), fast_sw.end());
+            if (fast_explicit) t.insert(t.end(), fast_sw.begin(), fast_sw.end());
             t.insert(t.end(), special_sw.begin(), special_sw.end());
             return t;
         }
@@ -399,12 +400,59 @@ std::vector<std::pair<std::string, std::string>> nv_default_env(int major, int m
             {"STRATA_GR_UP75", "1"},
         };
         if (!defaults026) {
-            // Q8_INPLACE + Q8_SM60_EXACT together keep q8sm60::kernel_exact bitwise exact at +0 MiB VRAM and the
-            // same measured P100 bandwidth; GP100 leaves STRATA_PASCAL_DP4A off (that default stays on GP102).
-            t.push_back({"STRATA_Q8_INPLACE", "1"});
-            t.push_back({"STRATA_Q8_SM60_EXACT", "1"});
+            // Pascal GP100 (Tesla P100) full Special-Kernels + VRAM-arena default stack.
+            // Every switch can be individually overridden by the user (including =0); STRATA_SM60_PERF=0 disables the table.
+            // GP100 leaves STRATA_PASCAL_DP4A off (that default stays on GP102).
+            const std::vector<std::pair<std::string, std::string>> gp100_full = {
+                // Q8 / K-quant / IQ XMAD decode + expert kernels
+                {"STRATA_Q8_INPLACE", "1"},
+                {"STRATA_Q8_INPLACE_MIN_OUT", "128"},
+                {"STRATA_Q8_SM60_EXACT", "1"},
+                {"STRATA_KQ_DENSE_SM60", "1"},
+                {"STRATA_KQ_EXPERT_SM60", "1"},
+                {"STRATA_IQ_SM60_IMPL", "xmad"},
+                {"STRATA_KQ256", "1"},
+                {"STRATA_GR_Q8_SM60", "12"},
+                // HFMA2 prefill GEMM, attention, and selection kernels
+                {"STRATA_HGEMM_SM60", "3"},
+                {"STRATA_DENSE_F32", "1"},
+                {"STRATA_PATTN_SM60", "1"},
+                {"STRATA_SELECT_SIMT", "3"},
+                {"STRATA_SELECT_LONG", "1"},
+                {"STRATA_SCORES_DX_HFMA2", "1"},
+                {"STRATA_ATTN_SM60_HFMA2", "1"},
+                {"STRATA_DEQUANT_SIDE", "1"},
+                {"STRATA_PF_HC_REGION", "1"},
+                {"STRATA_EMB_REUSE_ACCOUNT", "1"},
+                // VRAM slab compaction & zero-doorbell resident graph
+                {"STRATA_NATIVE_DENSE_ARENA", "1"},
+                {"STRATA_ROPE_TABLE_SKIP", "1"},
+                {"STRATA_VERIFY_DEVICE_HITS", "1"},
+                {"STRATA_EXCHANGE_ROTATE", "1"},
+                // MTP, stream overlap, and low-overhead decode switches
+                {"STRATA_MTP_PRIORITY", "1"},
+                {"STRATA_MTP_FUSE_HEAD_GR", "1"},
+                {"STRATA_MTP_HC_Q8", "1"},
+                {"STRATA_ARGMAX_ROWS_SM70", "1"},
+                {"STRATA_SH_STREAM", "1"},
+                {"STRATA_TSUM", "1"},
+                {"STRATA_LFUSE", "1"},
+                {"STRATA_PLE_COMPACT", "1"},
+                {"STRATA_PLE_COPY_STREAM", "1"},
+                {"STRATA_SMALL_UNR", "3"},
+                {"STRATA_GR_NORM_FAST", "1"},
+                {"STRATA_QSA_ROWS", "1"},
+                {"STRATA_ATTN_DAILY", "1"},
+                {"STRATA_TOPK_SAMPLE", "1"},
+                {"STRATA_HC_UPMIX", "1"},
+                {"STRATA_KV_STREAM_FAST", "1"},
+                {"STRATA_CPU_IQ_ALL_EXACT1", "1"},
+            };
+            t.insert(t.end(), gp100_full.begin(), gp100_full.end());
+            if (fast_allowed) t.insert(t.end(), fast_sw.begin(), fast_sw.end());
+        } else if (fast_explicit) {
+            t.insert(t.end(), fast_sw.begin(), fast_sw.end());
         }
-        if (fast) t.insert(t.end(), fast_sw.begin(), fast_sw.end());
         t.insert(t.end(), special_sw.begin(), special_sw.end());
     } else if (ac == NvArchClass::PascalGp102) {
         // Pascal GP102/GP104/GP106 (Tesla P40 / GTX 1080 Ti / 1070 / 1060, sm_61 with hardware __dp4a).

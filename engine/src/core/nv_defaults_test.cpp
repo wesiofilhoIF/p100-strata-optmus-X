@@ -324,11 +324,17 @@ int main() {
             CHECK(find(nv_default_env(6, 0, false), "STRATA_NVFP4_SM60") != nullptr);
             unset("STRATA_SM60_PERF");
         }
-        // fork: STRATA_P100_PREFILL_FAST is opt-in: default table has none of its switches; =1 adds exactly those four on sm_60 only
+        // fork: STRATA_P100_PREFILL_FAST is on by default on sm_60 (not defaults026), =0 turns off those four, and SM60_PERF=0 keeps them only if explicitly =1
         {
             unset("STRATA_P100_PREFILL_FAST");
             const char* pf[] = {"STRATA_PF_FUSE_COMBINE_WRITE", "STRATA_PF_FUSE_INJECT", "STRATA_PF_SG_DOT", "STRATA_RESIDENT_PLAN_FAST"};
-            for (const char* k : pf) CHECK(!find(p, k));
+            for (const char* k : pf) CHECK(find(p, k) && *find(p, k) == "1");
+            for (const char* k : pf) CHECK(!find(q, k));
+            for (const char* k : pf) CHECK(!find(nv_default_env(8, 6, false), k) && !find(nv_default_env(7, 0, false), k));
+            put("STRATA_P100_PREFILL_FAST", "0");
+            const auto pf_off = nv_default_env(6, 0, false);
+            for (const char* k : pf) CHECK(!find(pf_off, k));
+            CHECK(find(pf_off, "STRATA_ADAPT_LAG"));
             put("STRATA_P100_PREFILL_FAST", "1");
             const auto f = nv_default_env(6, 0, false);
             for (const char* k : pf) CHECK(find(f, k) && *find(f, k) == "1");
@@ -336,12 +342,11 @@ int main() {
             CHECK(!find(f, "STRATA_GDN_CONVL2"));                     // CONVL2 stays with apply_gdn_defaults_cuda
             for (const char* k : pf) CHECK(!find(nv_default_env(8, 6, false), k) && !find(nv_default_env(7, 0, false), k));
             put("STRATA_SM60_PERF", "0");
-            const auto g = nv_default_env(6, 0, false);                // SM60_PERF=0 drops the measured table, the opt-in profile stays
+            const auto g = nv_default_env(6, 0, false);                // SM60_PERF=0 drops the measured table, explicit =1 keeps prefill fast
             CHECK(find(g, "STRATA_PF_SG_DOT") && !find(g, "STRATA_ADAPT_LAG"));
-            unset("STRATA_SM60_PERF");
-            put("STRATA_P100_PREFILL_FAST", "0");
-            CHECK(!find(nv_default_env(6, 0, false), "STRATA_PF_SG_DOT"));
             unset("STRATA_P100_PREFILL_FAST");
+            CHECK(!find(nv_default_env(6, 0, false), "STRATA_PF_SG_DOT")); // SM60_PERF=0 without explicit =1 drops prefill fast too
+            unset("STRATA_SM60_PERF");
         }
         CHECK(!find(a, "STRATA_ADAPT_NOWAIT"));
         CHECK(find(a, "STRATA_ADAPT_LAG") && *find(a, "STRATA_ADAPT_LAG") == "2");
@@ -355,8 +360,16 @@ int main() {
         CHECK(find(p, "STRATA_ADAPT_LAG") && *find(p, "STRATA_ADAPT_LAG") == "2");
         CHECK(!find(p, "STRATA_PASCAL_DP4A") && !find(q, "STRATA_PASCAL_DP4A"));       // GP100 off DP4A by default (PR #10756); GP102 keeps it
         CHECK(find(p, "STRATA_Q8_INPLACE") && *find(p, "STRATA_Q8_INPLACE") == "1");
-        CHECK(find(p, "STRATA_Q8_SM60_EXACT") && *find(p, "STRATA_Q8_SM60_EXACT") == "1");  // Q8_INPLACE + Q8_SM60_EXACT: kernel_exact stays exact at +0 MiB
-        CHECK(!find(q, "STRATA_Q8_INPLACE") && !find(q, "STRATA_Q8_SM60_EXACT"));
+        CHECK(find(p, "STRATA_Q8_INPLACE_MIN_OUT") && *find(p, "STRATA_Q8_INPLACE_MIN_OUT") == "128");
+        CHECK(find(p, "STRATA_Q8_SM60_EXACT") && *find(p, "STRATA_Q8_SM60_EXACT") == "1");
+        CHECK(find(p, "STRATA_KQ_DENSE_SM60") && *find(p, "STRATA_KQ_DENSE_SM60") == "1");
+        CHECK(find(p, "STRATA_KQ_EXPERT_SM60") && *find(p, "STRATA_KQ_EXPERT_SM60") == "1");
+        CHECK(find(p, "STRATA_IQ_SM60_IMPL") && *find(p, "STRATA_IQ_SM60_IMPL") == "xmad");
+        CHECK(find(p, "STRATA_HGEMM_SM60") && *find(p, "STRATA_HGEMM_SM60") == "3");
+        CHECK(find(p, "STRATA_NATIVE_DENSE_ARENA") && *find(p, "STRATA_NATIVE_DENSE_ARENA") == "1");
+        CHECK(find(p, "STRATA_ROPE_TABLE_SKIP") && *find(p, "STRATA_ROPE_TABLE_SKIP") == "1");
+        CHECK(find(p, "STRATA_VERIFY_DEVICE_HITS") && *find(p, "STRATA_VERIFY_DEVICE_HITS") == "1");
+        CHECK(!find(q, "STRATA_Q8_INPLACE") && !find(q, "STRATA_Q8_SM60_EXACT") && !find(q, "STRATA_KQ_DENSE_SM60"));
         const auto a12 = nv_default_env(8, 6, false, 12ull << 30);
         const auto a16 = nv_default_env(8, 6, false, 16ull << 30);
         const auto a24 = nv_default_env(8, 6, false, 24ull << 30);

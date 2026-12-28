@@ -44901,6 +44901,36 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_KQ_DENSE_SM60",
+   "backends": [
+    "cuda"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/native_mmvq.cu",
+     "line": 3873,
+     "backend": "cuda",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [
+    "sm_60 PASCAL_GP100"
+   ],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "default-on",
+   "owner": "p100-optmus",
+   "note": "Enables Pascal GP100 (sm_60) XMAD dense and head MMVQ kernels (kq_dense_sm60.cuh) for Q8_0/Q6_K/Q5_K/Q4_K/Q4_0/IQ4_XS/IQ4_NL; default on sm_60 via nv_defaults.cpp (0 disables).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_KQ_EXPERT_SM60",
    "backends": [
     "cuda"
