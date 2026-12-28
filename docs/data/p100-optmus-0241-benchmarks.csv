@@ -1,0 +1,18 @@
+context_tier,prompt_tokens,kv_reused_tokens,quant,build,manual_envs,kv_type,prefill_tok_s,decode_tok_s,ttft_s,mtp_accept_pct,experts_resident,experts_total,peak_vram_mib,peak_temp_c,avg_power_w,peak_power_w,nvidia_xids,accuracy_notes
+2K,2048,0,IQ3_XXS,Fork 0.2.38 (before),no,int8,601.16,65.52,5.39,,10223,10240,15630,72,,205.2,0,coherent baseline
+2K,2048,0,IQ3_XXS,Fork 0.2.41 (defaults),no,int8,650.85,81.03,5.35,,10240,10240,15068,64,,171.5,0,coherent; 0.000 ms ring wait; 1328 MHz locked
+16K,16384,0,IQ3_XXS,Fork 0.2.38 (before),no,int8,506.61,59.50,33.58,,10223,10240,15602,74,,220.9,0,17 missing experts caused 39.2 ms/round ring wait
+16K,16384,0,IQ3_XXS,Pure Strata v12 + envs,yes (41),int8,776.35,88.88,22.73,,10240,10240,15046,72,,207.5,0,41 manual envs
+16K,16384,0,IQ3_XXS,Fork 0.2.41 (defaults),no,int8,932.85,110.83,19.39,,10240,10240,15070,72,,209.0,0,128/128 exact greedy parity vs 0.2.38; 1328 MHz locked
+128K-1shot,105861,0,IQ3_XXS,Fork 0.2.38 (Frankenstein),no,q4_0,334.00,22.40,317.0,,10107,10240,15770,78,108.0,,0,Dec 27 full-book Frankenstein baseline
+128K-1shot,111411,0,IQ3_XXS,Fork 0.2.41 (85% 128K),no,q4_0,465.00,36.23,239.6,,10240,10240,15600,76,93.1,185.4,0,85% fill coherent Portuguese answer; 0.000 ms ring wait
+128K-1shot,106002,0,IQ2_S+CPUVis,Fork 0.2.41 (Frankenstein),no,q4_0,467.60,46.70,226.93,57.9,10240,10240,13524,76,91.1,129.2,0,5/5 exact verbatim recall across start/mid/end (2.8 GiB VRAM free)
+128K-agentic-T1,27693,0,IQ2_S+CPUVis,Fork 0.2.41 (OpenCode),no,q4_0,834.80,71.10,33.18,61.2,10240,10240,13524,,,,0,OpenCode turn 1 (cold prompt + tools)
+128K-agentic-T2,39033,28530,IQ2_S+CPUVis,Fork 0.2.41 (OpenCode),no,q4_0,641.40,102.00,16.38,91.5,10240,10240,13524,,,,0,OpenCode turn 2 (+Block 1; 99.11% KV VRAM hit)
+128K-agentic-T3,50528,39117,IQ2_S+CPUVis,Fork 0.2.41 (OpenCode),no,q4_0,674.90,98.00,16.91,80.8,10240,10240,13524,,,,0,OpenCode turn 3 (+Block 2; 98.97% KV VRAM hit)
+128K-agentic-T4,61687,50601,IQ2_S+CPUVis,Fork 0.2.41 (OpenCode),no,q4_0,658.80,87.80,16.83,76.3,10240,10240,13524,,,,0,OpenCode turn 4 (+Block 3; 98.83% KV VRAM hit)
+128K-agentic-T5,73500,61761,IQ2_S+CPUVis,Fork 0.2.41 (OpenCode),no,q4_0,589.70,55.30,19.91,77.0,10240,10240,13524,,,,0,OpenCode turn 5 (+Block 4; 98.73% KV VRAM hit)
+128K-agentic-T6,84529,73573,IQ2_S+CPUVis,Fork 0.2.41 (OpenCode),no,q4_0,396.00,50.90,27.67,69.5,10240,10240,13524,,,,0,OpenCode turn 6 (+Block 5; 98.62% KV VRAM hit)
+128K-agentic-T7,95559,84602,IQ2_S+CPUVis,Fork 0.2.41 (OpenCode),no,q4_0,395.00,64.50,27.74,76.6,10240,10240,13524,,,,0,OpenCode turn 7 (+Block 6; 98.47% KV VRAM hit)
+128K-agentic-T8,106876,95632,IQ2_S+CPUVis,Fork 0.2.41 (OpenCode),no,q4_0,442.40,66.80,25.41,80.3,10240,10240,13524,,,,0,OpenCode turn 8 (+Block 7; 98.34% KV VRAM hit)
+128K-agentic-T9,118884,106950,IQ2_S+CPUVis,Fork 0.2.41 (OpenCode),no,q4_0,398.00,52.50,29.99,68.4,10240,10240,13524,,,,0,OpenCode turn 9 (+Block 8; 90.7% of 128K; 2545 tok summary)
