@@ -32,7 +32,7 @@ Workload for *Frankenstein*: full Project Gutenberg text (`frankenstein.txt`, 7,
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---|
 | **Fork `0.2.38` · `IQ3_XXS`** (Dec 27 baseline) | 105,861 | 334.0 | ~317 s | 22.4 | — | 10,107 / 10,240 | 15.4 GiB | 78 °C / 108 W | Coherent · 0 Xids |
 | **Fork `0.2.41` · `IQ3_XXS`** (85% 128K) | 111,411 | **465.0** (+39.2%) | 239.6 s | **36.23** (+61.7%) | — | **10,240 / 10,240** | 15,600 MiB (15.2 GiB) | **76 °C / 93.1 W** (185.4 W pk) | Coherent · 0 Xids |
-| **Fork `0.2.41` · `IQ2_S` + CPU Vision** (*Frankenstein* 1-shot) | **106,002** | **467.6** (+40.0%) | **226.9 s** | **46.7** (**+108.5% / 2.08×**) | **556 / 961 (57.9%)** | **10,240 / 10,240** | **13,524 MiB (13.2 GiB, 2.8 GiB free)** | **76 °C / 91.1 W** (129.2 W pk) | **5/5 exact verbatim** · 0 Xids |
+| **Fork `0.2.41` · `IQ2_S` + CPU Vision** (*Frankenstein* 1-shot) | **106,002** | **467.6** | **226.9 s** | **46.7** | **556 / 961 (57.9%)** | **10,240 / 10,240** | **13,524 MiB (13.2 GiB, 2.8 GiB free)** | **76 °C / 91.1 W** (129.2 W pk) | **5/5 exact verbatim** · 0 Xids |
 
 **Verified 5/5 verbatim recall on `IQ2_S` at 106,002 tokens (`temperature=0`, single prompt):**
 1. **Start (lines 24, 51, 169):** Correctly quoted all 4 Project Gutenberg producers (*Judith Boss, Christy Phillips, Lynn Hanninen, David Meltzer*), HTML credits (*Al Haines*), Letter 1 (*St. Petersburgh, Dec. 11th, 17--*), Letter 2 (*Archangel, 28th March, 17--*), sender (*Robert Walton*), and recipient (*Mrs. Saville / Margaret Saville*, sister).
