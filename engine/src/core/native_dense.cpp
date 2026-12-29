@@ -1026,16 +1026,13 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
                 if (ref.hc_q8 != nullptr && ref.data == nullptr) elems = (std::max)(elems, (uint64_t) ref.elements);
             int dev = 0;
             if (elems != 0 && cudaGetDevice(&dev) == cudaSuccess && dev >= 0 && dev < 64 && g_hc_scratch[dev][0][0] == nullptr) {
-                // One pair of scratches shared by both classes: the prompt path (cls 0) and the single-token
-                // decode path (cls 1) never run concurrently, so cls 1 aliases cls 0 (NOT pushed to weights_:
-                // release() frees each weights_ entry once and nulls every alias through the same pointer).
-                for (int i = 0; i < 2; ++i) {
-                    void* b = nullptr;
-                    if (cudaMalloc(&b, (size_t) elems * 2) != cudaSuccess) { err = "native dense (STRATA_HC_Q8): scratch alloc"; return false; }
-                    weights_.push_back(b);
-                    g_hc_scratch[dev][0][i] = b;
-                    g_hc_scratch[dev][1][i] = b;
-                }
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < 2; ++i) {
+                        void* b = nullptr;
+                        if (cudaMalloc(&b, (size_t) elems * 2) != cudaSuccess) { err = "native dense (STRATA_HC_Q8): scratch alloc"; return false; }
+                        weights_.push_back(b);
+                        g_hc_scratch[dev][c][i] = b;
+                    }
                 for (int i = 0; i < 2; ++i)
                     if (g_hc_ev[dev][i] == nullptr && cudaEventCreateWithFlags(&g_hc_ev[dev][i], cudaEventDisableTiming) != cudaSuccess) {
                         err = "native dense (STRATA_HC_Q8): scratch event"; return false;

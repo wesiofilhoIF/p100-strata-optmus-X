@@ -6,7 +6,7 @@ Native C++17 CLI and lifecycle manager for the Tesla P100 (`sm_60`) opt-in fork 
 - **Engine command / wrapper:** `strata-optmus-engine` (installs the real engine under `/usr/lib/strata-optmus/strata-optmus-engine` so it **never overwrites** upstream `/usr/bin/strata`)
 - **Zero CUDA linking in CLI:** `strata-optmus` links only against `libc`, `libstdc++`, `libm`, `pthread`, and `dl`, so it runs cleanly on machines without NVIDIA drivers or GPUs.
 
-> **Hardware validation status:** No physical Tesla P100 is present on the development host. All GPU kernels, benchmarks, and 256K+Q4 context targets remain **unvalidated on P100 hardware** until testing on the card. Do not treat preset names or opt-in switches as measured performance claims.
+> **Hardware validation status:** Core `sm_60` GP100 defaults and `q4_lite` (`IQ3_XXS` and `IQ2_S`) workloads have been validated on a physical Tesla P100 PCIe 16 GB (see [docs/P100_BENCHMARKS.md](P100_BENCHMARKS.md)). Optional targets not yet benchmarked on GPU (e.g. `strata-nemochonk-p100` / `--dflash2`) remain marked untested.
 
 ---
 

@@ -44918,15 +44918,20 @@
    "code_default": null,
    "engine_sets": [],
    "engine_defaults": [
-    "sm_60 PASCAL_GP100"
+    {
+     "file": "engine/src/core/nv_defaults.cpp",
+     "line": 410,
+     "value": "1",
+     "arch": "sm_60"
+    }
    ],
    "launch_files": [],
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [],
-   "status": "default-on",
+   "status": "default",
    "owner": "p100-optmus",
-   "note": "Enables Pascal GP100 (sm_60) XMAD dense and head MMVQ kernels (kq_dense_sm60.cuh) for Q8_0/Q6_K/Q5_K/Q4_K/Q4_0/IQ4_XS/IQ4_NL; default on sm_60 via nv_defaults.cpp (0 disables).",
+   "note": "Enables Pascal GP100 (sm_60) XMAD dense and head MMVQ kernels (kq_dense_sm60.cuh, MITNC-1.0) for Q8_0/Q6_K/Q5_K/Q4_K/Q4_0/IQ4_XS/IQ4_NL; default on sm_60 via nv_defaults.cpp (0 disables).",
    "retire_after": "",
    "retired_in": ""
   },
@@ -61428,10 +61433,17 @@
     }
    ],
    "parse": "flag",
-   "default_state": "off",
+   "default_state": "on",
    "code_default": null,
    "engine_sets": [],
-   "engine_defaults": [],
+   "engine_defaults": [
+    {
+     "file": "engine/src/core/nv_defaults.cpp",
+     "line": 370,
+     "value": "1",
+     "arch": "sm_60"
+    }
+   ],
    "launch_files": [],
    "launch_sets": [],
    "launch_reads": [],
@@ -61439,9 +61451,9 @@
     "docs/CLI-OPTMUS.md:64",
     "README.md:30"
    ],
-   "status": "opt-in",
+   "status": "default",
    "owner": "p100-sm60",
-   "note": "P100 (sm_60) port: opt-in switch, unset = stock behaviour; not validated on a physical Tesla P100",
+   "note": "P100 (sm_60) default-on prefill fast switches (PF_FUSE_COMBINE_WRITE, PF_FUSE_INJECT, PF_SG_DOT, RESIDENT_PLAN_FAST); 0 disables.",
    "retire_after": "",
    "retired_in": ""
   },

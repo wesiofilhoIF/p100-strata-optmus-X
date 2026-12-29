@@ -340,6 +340,9 @@ int main() {
             for (const char* k : pf) CHECK(find(f, k) && *find(f, k) == "1");
             CHECK(find(f, "STRATA_ADAPT_LAG"));                       // the sm_60 table is still there
             CHECK(!find(f, "STRATA_GDN_CONVL2"));                     // CONVL2 stays with apply_gdn_defaults_cuda
+            const auto f026 = nv_default_env(6, 0, true);             // defaults026 + explicit =1 still keeps prefill fast
+            for (const char* k : pf) CHECK(find(f026, k) && *find(f026, k) == "1");
+            CHECK(find(f026, "STRATA_ADAPT_LAG") && !find(f026, "STRATA_KQ_DENSE_SM60"));
             for (const char* k : pf) CHECK(!find(nv_default_env(8, 6, false), k) && !find(nv_default_env(7, 0, false), k));
             put("STRATA_SM60_PERF", "0");
             const auto g = nv_default_env(6, 0, false);                // SM60_PERF=0 drops the measured table, explicit =1 keeps prefill fast

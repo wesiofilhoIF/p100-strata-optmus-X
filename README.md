@@ -53,7 +53,7 @@ Full breakdown, thermal caveats, and raw data: [docs/P100_BENCHMARKS.md](docs/P1
 - **Greedy parity (`0.2.41` defaults vs fork `0.2.38`):** `128/128` exact match at 16K `IQ3_XXS` (`41` rounds, `3.15 tok/round`), and `74/128` common prefix at 2K `IQ3_XXS` and 16K `IQ2_S`, with `0` NVIDIA Xids.
 - **128K serving validation (`--max-context 131072 --kv q4_0 --kv-resident 32768 --mtp ... --spec 4`):** `10,240 / 10,240` experts resident (`15,392 MiB` idle / `15,600 MiB` peak on `IQ3_XXS`; `13,524 MiB` peak on `IQ2_S` + CPU vision), zero-doorbell device hit path active, verify CUDA graphs captured cleanly for `T=1..6, 12`, `0` NVIDIA Xids.
 - **Key fixes unlocking these numbers out of the box:**
-  1. `STRATA_NATIVE_DENSE_ARENA=1` + `g_hc_scratch` aliasing (-64 MiB) + `STRATA_ROPE_TABLE_SKIP=1` (-5 to -32 MiB) cut ~532–562 MiB of VRAM overhead on `IQ3_XXS` (2K–16K) and ~702–820 MiB on `IQ2_S` (16K–106K), largely by eliminating per-matrix CUDA slab fragmentation, fitting all `10,240 / 10,240` routed experts into VRAM and removing `39.2 ms/round` ring waits.
+  1. `STRATA_NATIVE_DENSE_ARENA=1` + `STRATA_ROPE_TABLE_SKIP=1` (-5 to -32 MiB) cut ~532–562 MiB of VRAM overhead on `IQ3_XXS` (2K–16K) and ~702–820 MiB on `IQ2_S` (16K–106K), largely by eliminating per-matrix CUDA slab fragmentation, fitting all `10,240 / 10,240` routed experts into VRAM and removing `39.2 ms/round` ring waits (`g_hc_scratch` keeps separate per-class pairs — 8 MiB on `q4_lite` — for concurrent batch-serving and CUDA graph-capture safety).
   2. Added `kq_dense_sm60.cuh` (`STRATA_KQ_DENSE_SM60=1`, MITNC-1.0) hooked into `native_mmvq.cu` (composing cleanly after `q8_packed_mmvq` and bypassing `native_mmvq_il_supported` for covered types).
   3. Fixed `Gemm::bf16()` (`pascal_hgemm` FP16 path with `mult=1` scratch), `Gemm::f16_impl()` (`!took_moe`), and `q4_lite` `2048x512`/`512x2048` shapes in `engine/src/prefill/gemm.cu`.
   4. Enabled the verified GP100 stack by default in `nv_defaults.cpp` (`STRATA_IQ_SM60_IMPL=xmad`, `STRATA_KQ_EXPERT_SM60=1`, `STRATA_KQ_DENSE_SM60=1`, `STRATA_HGEMM_SM60=3`, `STRATA_PATTN_SM60=1`, `STRATA_SELECT_SIMT=3`, `STRATA_ATTN_SM60_HFMA2=1`, `STRATA_Q8_INPLACE_MIN_OUT=128`, `STRATA_GR_Q8_SM60=12`, `STRATA_MTP_HC_Q8=1`, `STRATA_VERIFY_DEVICE_HITS=1`, `STRATA_NATIVE_DENSE_ARENA=1`, `STRATA_ROPE_TABLE_SKIP=1`, and prefill fast switches).
@@ -74,7 +74,7 @@ On Tesla P100 (`sm_60`), the verified stack below is **enabled by default** (`ST
   - `STRATA_HGEMM_SM60=3` native `HFMA2` dense + split-K MoE HGEMM (`q4_lite` shapes + `bf16` FP16 path)
 - **VRAM compaction & zero-doorbell residency**
   - `STRATA_NATIVE_DENSE_ARENA=1` single contiguous dense slab (eliminating 2 MiB CUDA granule fragmentation across 490 dense matrices)
-  - Shared `g_hc_scratch` pair (-64 MiB) and `STRATA_ROPE_TABLE_SKIP=1` (-5 to -32 MiB)
+  - `STRATA_ROPE_TABLE_SKIP=1` (-5 to -32 MiB)
   - `STRATA_VERIFY_DEVICE_HITS=1` on-device hit planning with all 10,240 experts resident
 - **Attention & QSA**
   - `STRATA_ATTN_SM60_HFMA2=1` and `STRATA_PATTN_SM60=1` for INT8 KV cache decode & prefill
@@ -182,7 +182,7 @@ Full documentation: [`docs/CLI-OPTMUS.md`](docs/CLI-OPTMUS.md) and [`packaging/a
 - [x] Hardware arrival (Tesla P100 PCIe 16 GB)
 - [x] Live GPU validation & 16K `IQ3_XXS` greedy parity (`128/128` exact match vs fork `0.2.38`, `0` NVIDIA Xids)
 - [x] Real benchmarks (`IQ3_XXS` 16K: `932.85 / 110.83 tok/s`; `IQ2_S` 16K: `759.28 / 92.76 tok/s`; `IQ2_S` 106K *Frankenstein*: `467.6 / 46.7 tok/s`, `5/5` verbatim)
-- [ ] Confirm MITNC-1.0 license notice (`notices/P100-STRATA-SPECIAL-KERNELS.txt`) for default-enabled ported kernels (`kq_dense_sm60.cuh`) and review shared `g_hc_scratch` synchronization for concurrent batch serving (`engine/src/core/native_dense.cpp`)
+- [x] MITNC-1.0 license notice (`notices/P100-STRATA-SPECIAL-KERNELS.txt`) confirmed by owner for default-enabled ported kernels (`kq_dense_sm60.cuh`), and `g_hc_scratch` restored to separate per-class pairs in `engine/src/core/native_dense.cpp` for concurrent batch-serving & graph-capture safety
 
 ---
 
