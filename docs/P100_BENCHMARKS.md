@@ -4,7 +4,7 @@
 
 ![Tesla P100 Consolidated Benchmark & 1-Hour Endurance Summary](media/p100-optmus-0241-final-summary.png)
 
-Detailed 4-panel breakdown chart: [media/p100-optmus-0241-benchmarks.png](media/p100-optmus-0241-benchmarks.png).
+Plain-language summary charts: [English](media/p100-optmus-0241-final-summary-simple.png) · [PT-BR](media/p100-optmus-0241-resumo-leigos-ptbr.png) · Detailed 4-panel breakdown chart: [media/p100-optmus-0241-benchmarks.png](media/p100-optmus-0241-benchmarks.png).
 
 Raw measurements: [`docs/data/p100-optmus-0241-benchmarks.csv`](data/p100-optmus-0241-benchmarks.csv) · [`docs/data/p100-iq3xxs-0241-1h-agentic-turns.csv`](data/p100-iq3xxs-0241-1h-agentic-turns.csv) · [`docs/data/p100-iq3xxs-0241-1h-telemetry-1hz.csv`](data/p100-iq3xxs-0241-1h-telemetry-1hz.csv).
 

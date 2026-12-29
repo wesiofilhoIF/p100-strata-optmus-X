@@ -27,7 +27,7 @@ This merge and integration effort was put together using **Claude**, **ChatGPT**
 
 ![Tesla P100 Consolidated Benchmark & 1-Hour Endurance Summary](docs/media/p100-optmus-0241-final-summary.png)
 
-Full breakdown, thermal caveats, detailed 4-panel chart ([docs/media/p100-optmus-0241-benchmarks.png](docs/media/p100-optmus-0241-benchmarks.png)), and raw CSVs: [docs/P100_BENCHMARKS.md](docs/P100_BENCHMARKS.md) · [benchmarks.csv](docs/data/p100-optmus-0241-benchmarks.csv) · [1h-turns.csv](docs/data/p100-iq3xxs-0241-1h-agentic-turns.csv) · [1h-telemetry-1hz.csv](docs/data/p100-iq3xxs-0241-1h-telemetry-1hz.csv). All percentage deltas compare strictly **same-quant, apples-to-apples configurations**.
+Full breakdown, thermal caveats, plain-language summary ([English](docs/media/p100-optmus-0241-final-summary-simple.png) · [PT-BR](docs/media/p100-optmus-0241-resumo-leigos-ptbr.png)), detailed 4-panel chart ([docs/media/p100-optmus-0241-benchmarks.png](docs/media/p100-optmus-0241-benchmarks.png)), and raw CSVs: [docs/P100_BENCHMARKS.md](docs/P100_BENCHMARKS.md) · [benchmarks.csv](docs/data/p100-optmus-0241-benchmarks.csv) · [1h-turns.csv](docs/data/p100-iq3xxs-0241-1h-agentic-turns.csv) · [1h-telemetry-1hz.csv](docs/data/p100-iq3xxs-0241-1h-telemetry-1hz.csv). All percentage deltas compare strictly **same-quant, apples-to-apples configurations**.
 
 ### Short & Medium Context (`--kv int8 --spec 4 --greedy --max-new 128`)
 
