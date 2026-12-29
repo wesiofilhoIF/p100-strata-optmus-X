@@ -1,6 +1,6 @@
-# Tesla P100 PCIe 16 GB (`sm_60`) — Optmus v0.2.41 & 128K Long-Context Benchmarks
+# Tesla P100 PCIe 16 GB (`sm_60`) — Optmus v0.2.41 vs v0.2.38 Benchmarks
 
-Validated on physical **Tesla P100 PCIe 16 GB** hardware (210 W power cap, 80 °C SoftCeiling, 16 GB host RAM, CUDA 12.8, `q4_lite` build, **zero manual Special Kernels env vars** on `0.2.41`).
+> **Measured on:** Tesla P100 PCIe 16 GB (210 W power cap, 80 °C SoftCeiling), 16 GB host RAM, CUDA 12.8, `q4_lite` build, **zero manual kernel switches** on `0.2.41`. Single runs. All percentage deltas compare strictly **same-quant, apples-to-apples configurations** (`IQ3_XXS` vs unthrottled `IQ3_XXS`, and `IQ2_S` vs `IQ2_S`).
 
 ![Tesla P100 Benchmarks](media/p100-optmus-0241-benchmarks.png)
 
@@ -8,17 +8,30 @@ Raw measurements: [`docs/data/p100-optmus-0241-benchmarks.csv`](data/p100-optmus
 
 ---
 
-## 1. Short & Medium Context (`Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS`, `--kv int8 --spec 4 --greedy`)
+## 1. Short & Medium Context (`--kv int8 --max-context 20480 --spec 4 --spec-min-p 0.5 --greedy --max-new 128`)
 
-| Prompt / Build | Prefill (tok/s) | Decode (tok/s) | ms/round (MTP) | Ring Wait | Resident Experts | Peak Temp / Power / SM Clk | Peak VRAM |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| **2K — Fork `0.2.38` (before)** | 601.16 | 65.52 | 31.5 (3.63) | 23.024 ms | 10,223 / 10,240 | 72 °C / 205.2 W / 1328 MHz | 15,630 MiB |
-| **2K — Fork `0.2.41` (defaults)** | **650.85** (+8.3%) | **81.03** (+23.7%) | **24.7** (2.50) | **0.000 ms** | **10,240 / 10,240** | **64 °C / 171.5 W / 1328 MHz** | **15,068 MiB** |
-| **16K — Fork `0.2.38` (before)** | 506.61 | 59.50 | 52.5 (6.99) | 39.199 ms | 10,223 / 10,240 | 74 °C / 220.9 W / 797..1328 MHz | 15,602 MiB |
-| **16K — Pure Strata v12 + 41 envs** | 776.35 (+53.2%) | 88.88 (+49.4%) | 32.0 (2.99) | 0.000 ms | 10,240 / 10,240 | 72 °C / 207.5 W / 974..1328 MHz | 15,046 MiB |
-| **16K — Fork `0.2.41` (defaults)** | **932.85** (+84.1%) | **110.83** (+86.3%) | **28.2** (3.11) | **0.000 ms** | **10,240 / 10,240** | **72 °C / 209.0 W / 1328 MHz** | **15,070 MiB** |
+### 1.1 `Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS` (`1,999` and `15,999` prompt tokens)
 
-- **Exact greedy parity:** `128 / 128` tokens identical between `0.2.41` (defaults) and `0.2.38` at 16K (`41` rounds, `3.15 tok/round`), `0` NVIDIA Xids.
+| Prompt / Build | Start → Peak Temp | Prefill (tok/s) | Decode (tok/s) | ms/round (MTP) | Ring Wait | Resident Experts | Peak Power / SM Clk | Peak VRAM |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **2K (`1,999` tok) — Fork `0.2.38`** | 64 → 72 °C | 601.16 | 65.52 | 31.5 (3.63) | 23.024 ms | 10,223 / 10,240 | 205.2 W / 1328 MHz | 15,630 MiB |
+| **2K (`1,999` tok) — Fork `0.2.41` (defaults)** | 57 → 64 °C | **650.85** (+8.3%) | **81.03** (+23.7%) | **24.7** (2.50) | **0.000 ms** | **10,240 / 10,240** | **171.5 W / 1328 MHz** | **15,068 MiB** |
+| **16K (`15,999` tok) — Upstream `0.2.38` (unthrottled)** | 56 → 71 °C | 665.57 | 80.97 | — | — | 10,226 / 10,240 | — / 1328 MHz | 15,634 MiB |
+| **16K (`15,999` tok) — Fork `0.2.38` (throttled)** | 65 → 74 °C | 506.61 | 59.50 | 52.5 (6.99) | 39.199 ms | 10,223 / 10,240 | 220.9 W / 797..1328 MHz | 15,602 MiB |
+| **16K (`15,999` tok) — Pure Strata v12 + 42 envs** | 64 → 72 °C | 776.35 | 88.88 | 32.0 (2.99) | 0.000 ms | 10,240 / 10,240 | 207.5 W / 974..1328 MHz | 15,046 MiB |
+| **16K (`15,999` tok) — Fork `0.2.41` (defaults)** | 59 → 72 °C | **932.85** (+40.2% vs upstr.) | **110.83** (+36.9% vs upstr.) | **28.2** (3.11) | **0.000 ms** | **10,240 / 10,240** | **209.0 W / 1328 MHz** | **15,070 MiB** |
+
+- **Thermal caveat on 16K `IQ3_XXS`:** the earlier fork `0.2.38` run (`506.61 / 59.50 tok/s`) started hotter (`65 °C`) and throttled down to `797 MHz`, and the `Pure Strata v12 + 42 envs` run started at `64 °C` (`974..1328 MHz`). Against the unthrottled `upstream 0.2.38` run (`56 °C` start, `1328 MHz`), `0.2.41` gains **+40.2% prefill / +36.9% decode** and cuts `-564 MiB` VRAM.
+- **Greedy parity (`IQ3_XXS`):** `128 / 128` exact match at 16K (`41` rounds, `3.15 tok/round`) and `74 / 128` common prefix at 2K against fork `0.2.38`, with `0` NVIDIA Xids.
+
+### 1.2 `Qwen4-35B-A3B-GSQ-RCO-IQ2_S` (identical `15,999`-token prompt & flags, `66 °C` start temp on both)
+
+| Prompt / Build | Start → Peak Temp | Prefill (tok/s) | Decode (tok/s) | Rounds / MTP (accept %) | Ring Wait | Resident Experts | Avg & Peak Power / SM Clk | Peak VRAM |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **16K — Fork `0.2.38`** | 66 → 75 °C | 433.27 (36.93 s) | 58.47 (2.19 s) | 47 rds · 6.12 ms/rd (82.0%) | 0.000 ms | 10,240 / 10,240 | 98.4 W avg (182.2 W pk) / 759..1316 MHz | 14,926 MiB |
+| **16K — Fork `0.2.41` (defaults)** | 66 → 73 °C | **759.28** (**+75.2%**, 21.07 s) | **92.76** (**+58.6%**, 1.38 s) | **42 rds · 3.38 ms/rd** (82.2%) | **0.000 ms** | **10,240 / 10,240** | **94.8 W avg (173.0 W pk) / 974..1316 MHz** | **14,224 MiB** (-702 MiB) |
+
+- Both `0.2.38` and `0.2.41` started at `66 °C` and held all `10,240 / 10,240` `IQ2_S` experts in VRAM (`0.000 ms` ring wait). Output matched on the first `74 / 128` greedy tokens (so speculative round counts also differed: `47` vs `42` rounds), with `0` NVIDIA Xids.
 
 ---
 
@@ -26,24 +39,27 @@ Raw measurements: [`docs/data/p100-optmus-0241-benchmarks.csv`](data/p100-optmus
 
 ### 2.1 Single-Shot Full-Book Stress Tests (0% KV Cache Reuse)
 
-Workload for *Frankenstein*: full Project Gutenberg text (`frankenstein.txt`, 7,652 lines, 441,034 bytes, ~105.7K Qwen4 tokens) passed in a single prompt with 5 multi-hop factual & verbatim recall questions spanning the header/letters (start), Ingolstadt/De Lacey cottage (middle), Orkneys/Ireland (late third), and the exact final sentence (end).
+Workload for *Frankenstein*: full Project Gutenberg text (`frankenstein.txt`, 7,652 lines, 441,034 bytes, ~105.7K Qwen4 tokens of novel text; `106,002` total prompt tokens including framing and questions) passed in a single prompt (`temperature=0`, `max_tokens=2048`) with 5 multi-hop factual and verbatim recall questions spanning the header/letters (start), Ingolstadt (early plot), De Lacey cottage (middle), Orkneys/Ireland (late third), and the exact final sentence (end).
 
-| Build / Quant | Prompt Tokens | Cold Prefill (tok/s) | TTFT (s) | Decode (tok/s) | MTP Accept | Resident Experts | Peak VRAM | Peak Temp / Avg Power | Quality / Xids |
+| Build / Quant | Prompt Tokens | Cold Prefill (tok/s) | TTFT (s) | Decode (tok/s) | MTP Accept | Resident Experts | Peak VRAM | Start → Peak Temp / Avg & Peak Power | Quality / Xids |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| **Fork `0.2.38` · `IQ3_XXS`** (Dec 27 baseline) | 105,861 | 334.0 | ~317 s | 22.4 | — | 10,107 / 10,240 | 15.4 GiB | 78 °C / 108 W | Coherent · 0 Xids |
-| **Fork `0.2.41` · `IQ3_XXS`** (85% 128K) | 111,411 | **465.0** (+39.2%) | 239.6 s | **36.23** (+61.7%) | — | **10,240 / 10,240** | 15,600 MiB (15.2 GiB) | **76 °C / 93.1 W** (185.4 W pk) | Coherent · 0 Xids |
-| **Fork `0.2.41` · `IQ2_S` + CPU Vision** (*Frankenstein* 1-shot) | **106,002** | **467.6** | **226.9 s** | **46.7** | **556 / 961 (57.9%)** | **10,240 / 10,240** | **13,524 MiB (13.2 GiB, 2.8 GiB free)** | **76 °C / 91.1 W** (129.2 W pk) | **5/5 exact verbatim** · 0 Xids |
+| **Fork `0.2.41` · `IQ3_XXS`** (85% of 128K) | 111,410 | **464.98** (239.6 s pf) | 242.2 s | **36.23** | 59 / 107 (55.1%) | **10,240 / 10,240** | 15,600 MiB (15.2 GiB) | 65 → 76 °C / 93.1 W avg (185.4 W pk) | Coherent PT-BR · 0 Xids |
+| **Fork `0.2.38` · `IQ2_S` + CPU Vision** (*Frankenstein* 1-shot) | **106,002** | 355.7 | 298.3 s | 35.7 | 561 / 898 (62.5%) | 10,240 / 10,240 | 14,344 MiB (14.0 GiB) | 55 → 78 °C / 109.7 W avg (243.0 W pk) | **5/5 exact verbatim** · 0 Xids |
+| **Fork `0.2.41` · `IQ2_S` + CPU Vision** (*Frankenstein* 1-shot) | **106,002** | **467.6** (**+31.5%** vs `0.2.38` IQ2_S) | **226.9 s** (-71.4 s) | **46.7** (**+30.8%** vs `0.2.38` IQ2_S) | 556 / 961 (57.9%) | **10,240 / 10,240** | **13,524 MiB (13.2 GiB, -820 MiB)** | 69 → 76 °C / 91.1 W avg (129.2 W pk) | **5/5 exact verbatim** · 0 Xids |
 
-**Verified 5/5 verbatim recall on `IQ2_S` at 106,002 tokens (`temperature=0`, single prompt):**
+- **No percentage on 128K `IQ3_XXS`:** the older `0.2.38` `IQ3_XXS` run (`105,861` tokens, `334.4` prefill / `23.1` decode in logs) used `--spec 2`, `145` reused tokens, `10,107` resident experts, and a different prompt (and an earlier `10,240`-expert run hit `33.9 tok/s` decode), so it is not an apples-to-apples baseline for `0.2.41` `--spec 4`.
+- **Power caveat on 106K `IQ2_S`:** `0.2.41` started warmer (`69 °C`, clocks capped at `<= 974 MHz`) while `0.2.38` started cooler (`55 °C`, clocks up to `1328 MHz`), so the lower average power (`91.1 W` vs `109.7 W`) reflects starting temperature/clock state rather than a pure software power reduction — making the `+31.5%` prefill and `+30.8%` decode speedup achieved despite lower clocks all the more notable.
+
+**Verified 5/5 verbatim recall on both `0.2.38` and `0.2.41` `IQ2_S` at 106,002 tokens (`temperature=0`, single prompt):**
 1. **Start (lines 24, 51, 169):** Correctly quoted all 4 Project Gutenberg producers (*Judith Boss, Christy Phillips, Lynn Hanninen, David Meltzer*), HTML credits (*Al Haines*), Letter 1 (*St. Petersburgh, Dec. 11th, 17--*), Letter 2 (*Archangel, 28th March, 17--*), sender (*Robert Walton*), and recipient (*Mrs. Saville / Margaret Saville*, sister).
 2. **Early plot (line 1465):** Correctly recalled *November* (*"a dreary night of November"*) and Ingolstadt professors *M. Krempe* (natural philosophy) and *M. Waldman* (chemistry).
-3. **Middle (lines 3920–3926):** Correctly recalled *"leathern portmanteau"*, all 3 books (*Paradise Lost*, *Plutarch's Lives*, *the Sorrows of Werter*), and the cottage youth (*Felix*, *Agatha*, *Safie*).
+3. **Middle (lines 3920–3926):** Correctly recalled *"leathern portmanteau"*, all 3 books (*Paradise Lost*, *Plutarch's Lives*, and the *Sorrows of Werter*), and the cottage residents (*Felix*, *Agatha*, *Safie*).
 4. **Late third (lines 5175, 5541):** Correctly recalled the *Orkneys*, *Henry Clerval*, and magistrate *Mr. Kirwin*.
 5. **Final lines (lines 7270–7278):** Correctly described the creature's funeral-pile vow and quoted the exact final sentence verbatim: `"He was soon borne away by the waves and lost in darkness and distance."`
 
 ### 2.2 Real Agentic Multi-Turn Scaling (OpenCode + *Frankenstein*, `IQ2_S` `0.2.41`)
 
-An OpenCode agent read the entire novel sequentially across 9 shell chunks (lines 1–7292) inside a live 128K session, exercising KV prefix reuse, KV streaming (`--kv-resident 32768`), and MTP `--spec 4` up to **90.7% context fill (`118,884 / 131,072` tokens)**:
+An OpenCode agent read the entire novel sequentially across 9 shell chunks (lines 1–7,292) inside a live 128K session, exercising KV prefix reuse, KV streaming (`--kv-resident 32768`), and MTP `--spec 4` up to **90.7% context fill (`118,884 / 131,072` tokens)**:
 
 | Turn | Total Context | KV Reused | New Prefill | Prefill (tok/s) | Generated | Decode (tok/s) | MTP Accepted | KV VRAM Hit |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -57,5 +73,5 @@ An OpenCode agent read the entire novel sequentially across 9 shell chunks (line
 | 8 | 106,876 | 95,632 | 11,244 | 442.4 | 75 | **66.8** | 61 / 76 (80.3%) | 98.34% |
 | **9 (90.7% ctx)** | **118,884** | **106,950** | **11,934** | **398.0** | **2,545** | **52.5** | **1,611 / 2,355 (68.4%)** | **97.54%** |
 
-- At Turn 9 (`118,884` prompt tokens + `2,545` generated summary tokens = `121,429` total tokens in-flight), OpenCode automatically triggered context compaction (since `118,884 + 8,192 max_output` crossed its context limit), then read the final chunk cleanly and answered all 5 questions accurately (with one minor entity slip introduced by OpenCode's compaction summary; the uncompacted 106,002-token single-shot test above scored 5/5 with zero slips).
-- Note on `IQ2_S` VRAM headroom: even with `10,240/10,240` experts resident, MTP active, and CPU vision loaded, `IQ2_S` left **~2.6–2.8 GiB VRAM free** while the entire 131,072-token `q4_0` KV cache requires only `0.70 GiB` — meaning `--kv-resident 131072` (100% HBM2-resident KV cache, zero PCIe KV streaming) fits comfortably on `IQ2_S` as a further optimization.
+- At Turn 9 (`118,884` prompt tokens + `2,545` generated summary tokens = `121,429` total tokens in-flight), OpenCode triggered automatic context compaction (prompt dropped to `28,071` on the next turn), then read the final chunk and produced the final answer. That post-compaction answer contained a minor name error originating from OpenCode's compaction summary (attributing Margaret Saville to Victor instead of Robert Walton), so it is not counted as an error-free verbatim run. By contrast, in the uncompacted 106,002-token single-shot tests above, both `0.2.38` and `0.2.41` `IQ2_S` scored 5/5 exact verbatim with zero errors.
+- Note on `IQ2_S` VRAM headroom: even with `10,240 / 10,240` experts resident, MTP active, and CPU vision loaded, `0.2.41` `IQ2_S` left **~2.6–2.8 GiB VRAM free** while the entire 131,072-token `q4_0` KV cache requires `0.70 GiB` — so `--kv-resident 131072` (100% HBM2-resident KV cache, zero PCIe KV streaming) should fit on `IQ2_S` (not yet benchmarked).
