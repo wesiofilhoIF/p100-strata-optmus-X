@@ -75,3 +75,20 @@ An OpenCode agent read the entire novel sequentially across 9 shell chunks (line
 
 - At Turn 9 (`118,884` prompt tokens + `2,545` generated summary tokens = `121,429` total tokens in-flight), OpenCode triggered automatic context compaction (prompt dropped to `28,071` on the next turn), then read the final chunk and produced the final answer. That post-compaction answer contained a minor name error originating from OpenCode's compaction summary (attributing Margaret Saville to Victor instead of Robert Walton), so it is not counted as an error-free verbatim run. By contrast, in the uncompacted 106,002-token single-shot tests above, both `0.2.38` and `0.2.41` `IQ2_S` scored 5/5 exact verbatim with zero errors.
 - Note on `IQ2_S` VRAM headroom: even with `10,240 / 10,240` experts resident, MTP active, and CPU vision loaded, `0.2.41` `IQ2_S` left **~2.6–2.8 GiB VRAM free** while the entire 131,072-token `q4_0` KV cache requires `0.70 GiB` — so `--kv-resident 131072` (100% HBM2-resident KV cache, zero PCIe KV streaming) should fit on `IQ2_S` (not yet benchmarked).
+
+### 2.3 Live Multi-Turn Agentic Audit on `IQ3_XXS` `0.2.41` (`a3f0c0952` — separate `g_hc_scratch` verification)
+
+After restoring separate per-class `g_hc_scratch` pairs in `engine/src/core/native_dense.cpp` (`a3f0c0952`, `+8 MiB` VRAM on `q4_lite` for batch-serving and CUDA graph-capture safety), a live 5-turn read-only OpenCode agentic session audited the installed `0.2.41` stack using `Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS` (`--max-context 131072 --kv q4_0 --kv-resident 32768 --spec 4 --spec-min-p 0.5 --prefill 4096`):
+
+![Tesla P100 Live OpenCode Agentic Audit on IQ3_XXS 0.2.41](media/p100-iq3xxs-0241-agentic.svg)
+
+| Turn | Total Context | KV Reused | New Prefill | Prefill (tok/s) | Generated | Decode (tok/s) | MTP Accepted | KV VRAM Hit |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 27,558 | 0 | 27,558 | **812.6** | 385 | **86.9** | 270 / 347 (77.8%) | 98.33% |
+| 2 | 28,913 | 27,942 | 971 | 445.8 | 1,501 | **84.3** | 980 / 1,203 (81.5%) | 99.50% |
+| 3 | 38,763 | 30,413 | 8,350 | **575.2** | 5,143 | **70.0** | 3,301 / 4,388 (75.2%) | 99.76% |
+| 4 | 45,879 | 43,905 | 1,974 | 309.8 | 4,401 | 47.6 | 2,708 / 3,964 (68.3%) | 99.80% |
+| 5 | 52,341 | 50,279 | 2,062 | 307.0 | 4,029 | **51.4** | 2,711 / 3,476 (78.0%) | 99.76% |
+
+- **Post-`a3f0c0952` VRAM & residency confirmation:** all `10,240 / 10,240` experts (`11.28 GiB`) remained resident in VRAM with `52` `sm_60` default switches active and `T=1..6, 12` verify graphs captured (`290 ms` warm-up). Engine-reported free VRAM at load moved from `564 MiB` to **`556 MiB`** (exact `-8 MiB` delta for separate `g_hc_scratch` pairs), with `15,520 / 16,384 MiB` total card usage (`15,264 MiB` engine + `256 MiB` idle background CUDA context, `864 MiB` free on card), `71–75 °C`, and `0` NVIDIA Xids.
+- **Agentic output quality:** across `15,459` generated tokens (`9,970 / 13,378 = 74.5%` weighted MTP acceptance), the local `IQ3_XXS` agent ran real file/shell checks, verified the binary/config/rollback integrity, independently detected that the checkout `HEAD` was 1 docs commit ahead (`9af96a57e`) of `a3f0c0952`, and confirmed the exact `-8 MiB` VRAM delta from the engine log.
