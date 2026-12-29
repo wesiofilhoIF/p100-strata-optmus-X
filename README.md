@@ -2,8 +2,7 @@
 
 An opt-in **Tesla P100 (`sm_60`)** fork of [Strata](https://github.com/Niko1221/Strata) (based on `v0.2.35`), bringing together community Pascal optimizations into a single clean, switch-gated codebase.
 
-> **Status: waiting for hardware.**
-> I don't have the Tesla P100 PCIe 16 GB yet — it's expected in January 2027. Everything here has only been **compiled for `sm_60` and tested on CPU**. No GPU validation and no performance claims are made yet.
+> **Status: tested on a real Tesla P100 PCIe 16 GB (2026-12-28).** The tests and numbers are for the v0.2.41 port on branch [`p100-optmus-0241-special-mitnc`](https://github.com/wesiofilhoIF/p100-strata-optmus-X/tree/p100-optmus-0241-special-mitnc) ([docs/P100_BENCHMARKS.md](https://github.com/wesiofilhoIF/p100-strata-optmus-X/blob/p100-optmus-0241-special-mitnc/docs/P100_BENCHMARKS.md) on that branch), not for the code on this `main` branch. Hardware used: Tesla P100 PCIe 16 GB (210 W power cap, 80 °C SoftCeiling), 16 GB host RAM, CUDA 12.8, `q4_lite` build. Example, one run each: Qwen4 IQ2_S 106K with CPU vision, fork 0.2.38 → 0.2.41: prefill 355.7 → 467.6 tok/s, decode 35.7 → 46.7 tok/s.
 
 ---
 
@@ -15,7 +14,7 @@ Pascal (`sm_60`) lacks Tensor Cores and `dp4a`, so the usual GPU fast paths don'
 
 ### Built with AI collaboration
 
-This merge and integration effort was put together using **Claude**, **ChatGPT**, **OpenCode**, and **Antigravity** — porting patches across upstream versions, resolving conflicts, auditing diffs, fixing test/portability issues, and keeping everything documented and reproducible while waiting for the card to arrive.
+This merge and integration effort was put together using **Claude**, **ChatGPT**, **OpenCode**, and **Antigravity** — porting patches across upstream versions, resolving conflicts, auditing diffs, fixing test/portability issues, and keeping everything documented and reproducible and then testing it on a real Tesla P100. The v0.2.41 port with those results is on its own branch, `p100-optmus-0241-special-mitnc`.
 
 ---
 
@@ -133,9 +132,9 @@ Full documentation: [`docs/CLI-OPTMUS.md`](docs/CLI-OPTMUS.md) and [`packaging/a
 - [x] Test/UBSan cleanup of the CPU components: `ctest --preset p100-optmus-cpu-san` (ASan + UBSan, UBSan non-recoverable) passes 262/262 (252 run, 10 skipped for missing hardware such as AVX-512). Not covered: GPU code paths, which need CUDA and a Tesla P100
 - [x] Snapshot sanitization scan of the tracked files at `HEAD` (token-shaped strings, private keys, personal paths): clean. The git history itself was not scanned
 - [ ] Publish only after the owner confirms the licence of the ported Special kernels and decides about the large `docs/media` and `docs/bench-results` files
-- [ ] Hardware arrival (Tesla P100 PCIe 16 GB — Jan 2027)
-- [ ] Parity & correctness testing on GPU (every opt-in flag vs. stock baseline)
-- [ ] Real benchmarks (prefill / decode / VRAM / host RAM) and tuning
+- [x] Hardware arrival (Tesla P100 PCIe 16 GB): arrived and used for the v0.2.41 branch, not for the code on `main`
+- [ ] Parity & correctness testing on GPU (every opt-in flag vs. stock baseline): some greedy parity runs are done on the v0.2.41 branch; the full matrix is not
+- [ ] Real benchmarks (prefill / decode / VRAM / host RAM) and tuning: first benchmarks are on the v0.2.41 branch; tuning is still open
 
 ---
 
