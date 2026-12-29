@@ -2,7 +2,19 @@
 
 An opt-in **Tesla P100 (`sm_60`)** fork of [Strata](https://github.com/Niko1221/Strata) (based on `v0.2.35`), bringing together community Pascal optimizations into a single clean, switch-gated codebase.
 
-> **Status: tested on a real Tesla P100 PCIe 16 GB (2026-12-28).** The tests and numbers are for the v0.2.41 port on branch [`p100-optmus-0241-special-mitnc`](https://github.com/wesiofilhoIF/p100-strata-optmus-X/tree/p100-optmus-0241-special-mitnc) ([docs/P100_BENCHMARKS.md](https://github.com/wesiofilhoIF/p100-strata-optmus-X/blob/p100-optmus-0241-special-mitnc/docs/P100_BENCHMARKS.md) on that branch), not for the code on this `main` branch. Hardware used: Tesla P100 PCIe 16 GB (210 W power cap, 80 °C SoftCeiling), Intel Xeon E5-1650 v3, X99-XD4 motherboard, 16 GB host RAM, CUDA 12.8, `q4_lite` build. Drivers used on this machine: NVIDIA stock 580.196.11 and the experimental out-of-tree NVDriver (fork `dcr000/nvdriver`, commit `d86decdd`, reporting 580.178.04). Example, one run each: Qwen4 IQ2_S 106K with CPU vision, fork 0.2.38 → 0.2.41: prefill 355.7 → 467.6 tok/s, decode 35.7 → 46.7 tok/s.
+> **Status: the `v0.2.41` branch is validated on real Tesla P100 hardware (2026-12-29); this `main` branch (`v0.2.35`) is not.**
+>
+> All GPU tests, numbers, and charts below come from the `v0.2.41` port on branch [`p100-optmus-0241-special-mitnc`](https://github.com/wesiofilhoIF/p100-strata-optmus-X/tree/p100-optmus-0241-special-mitnc) ([docs/P100_BENCHMARKS.md](https://github.com/wesiofilhoIF/p100-strata-optmus-X/blob/p100-optmus-0241-special-mitnc/docs/P100_BENCHMARKS.md)), **not** from the opt-in `v0.2.35` code on this `main` branch.
+>
+> License note: this `main` branch (`v0.2.35`) carries only the MIT ports (through `eb3d2e474`). Branch `p100-optmus-0241-special-mitnc`, which produced these results, also includes MIT + NO CLAUDE (`MITNC-1.0`) code (from `511a175`), which is not OSI open source; see that branch's `notices/P100-STRATA-SPECIAL-KERNELS.txt`.
+>
+> Testbed: **Tesla P100 PCIe 16 GB** (`210 W` power cap, `80 °C` SoftCeiling), `Intel Xeon E5-1650 v3`, `X99-XD4` motherboard, `16 GB` host RAM, `CUDA 12.8`, `q4_lite` build. All published runs used the experimental out-of-tree Rust NVDriver kernel module (`nvidia_rs`, reporting `580.178.04`; local build `e04548fff` with not-yet-published GP100 SoftCeiling patches) with NVIDIA `580.196.11` userspace. No published number was measured on the stock NVIDIA kernel module. Single runs except 16K `IQ2_S` (median of 3 alternating unthrottled runs); all `%` gains compare strictly same-quant, apples-to-apples configs:
+>
+> - **16K `IQ3_XXS` (`15,999` tok, `--kv int8 --spec 4`):** **932.85 tok/s prefill (+40.2%) / 110.83 tok/s decode (+36.9%)** vs unthrottled upstream `0.2.38` (`10,240/10,240` experts resident; 128/128 greedy parity vs fork `0.2.38`; 53/128 common prefix vs upstream `0.2.38`, where 47 → 41 MTP rounds contribute to the +36.9% decode gain, ~+19% per round).
+> - **16K `IQ2_S` (`15,999` tok, `--kv int8 --spec 4`, 3× alternating unthrottled median):** **942.62 tok/s prefill (+43.1%) / 119.01 tok/s decode (+34.2%)** (`-694 MiB` VRAM, `-4 °C` peak, `-26.9 W` avg / `-42.2 W` peak power vs unthrottled `0.2.38 IQ2_S`; one `0.2.38` run dipped to `1303 MHz` — `13 MHz` below the script's `1316 MHz` cutoff — and is included; excluding it gives `+42.8% / +34.9%`).
+> - **106K *Frankenstein* (`106,002` tok, `IQ2_S` + CPU vision, `--kv q4_0 --spec 4`):** **467.6 tok/s prefill (+31.5%) / 46.7 tok/s decode (+30.8%)** (`-820 MiB` VRAM vs `0.2.38 IQ2_S`; `5/5` recall on both versions — 4 factual answers + exact verbatim final sentence; single runs, not temperature-matched: `0.2.38` started at `55 °C`, `0.2.41` at `69 °C`).
+> - **256K `INT8` (`211,848` tok, `81%` of 256K, `IQ2_S` + CPU vision, `--kv int8 --kv-resident 65536 --spec 4`):** **512.9 tok/s prefill / 61.9 tok/s decode**, **9/9 exact verbatim recall** (`14,170 MiB` VRAM, `91.1 W` avg, `0` Xids). Prompt repeats *Frankenstein* twice + 3 planted needle blocks; host cost on the 16 GB RAM system: `2.58 GiB` pinned RAM for the INT8 KV cache, `12,921 MiB` peak swap (`12,276 MiB` already used at start), and `18.3 GB` disk read during the request.
+> - **1-hour continuous live agentic endurance (`IQ3_XXS`, `3,715 s` @ `1 Hz` telemetry):** **78 turns**, **123,251 tokens** at **50.3 tok/s** weighted avg, peak **122,763 tokens in-flight (93.7% of 128K)**, `75 °C` median / `77 °C` max, `86.2 W` avg (`202.8 W` pk), SM clock held at `544 MHz` median by the driver's passive thermal control (starts `~72 °C`, `80 °C` limit; HBM2 remained at `715 MHz`), flat VRAM, **`0` NVIDIA Xids**.
 
 ---
 
@@ -15,6 +27,27 @@ Pascal (`sm_60`) lacks Tensor Cores and `dp4a`, so the usual GPU fast paths don'
 ### Built with AI collaboration
 
 This merge and integration effort was put together using **Claude**, **ChatGPT**, **OpenCode**, and **Antigravity** — porting patches across upstream versions, resolving conflicts, auditing diffs, fixing test/portability issues, and keeping everything documented and reproducible and then testing it on a real Tesla P100. The v0.2.41 port with those results is on its own branch, `p100-optmus-0241-special-mitnc`.
+
+---
+
+## Latest P100 Results (branch `p100-optmus-0241-special-mitnc`)
+
+> The charts, report, and raw CSVs below were measured on branch [`p100-optmus-0241-special-mitnc`](https://github.com/wesiofilhoIF/p100-strata-optmus-X/tree/p100-optmus-0241-special-mitnc) (`v0.2.41` port), **not** on the opt-in `v0.2.35` code in this `main` branch.
+
+![Tesla P100 Consolidated Benchmark & 1-Hour Endurance Summary (EN)](https://raw.githubusercontent.com/wesiofilhoIF/p100-strata-optmus-X/p100-optmus-0241-special-mitnc/docs/media/p100-optmus-0241-final-summary.png)
+
+![Resumo Consolidado de Benchmarks e Resistência 1h — Tesla P100 (PT-BR)](https://raw.githubusercontent.com/wesiofilhoIF/p100-strata-optmus-X/p100-optmus-0241-special-mitnc/docs/media/p100-optmus-0241-final-summary-ptbr.png)
+
+<details open>
+<summary><strong>Plain-Language Summaries / Resumo para Leigos (PT-BR & EN)</strong></summary>
+
+![Resumo para Leigos — Tesla P100 (PT-BR)](https://raw.githubusercontent.com/wesiofilhoIF/p100-strata-optmus-X/p100-optmus-0241-special-mitnc/docs/media/p100-optmus-0241-resumo-leigos-ptbr.png)
+
+![Plain-Language Summary — Tesla P100 (EN)](https://raw.githubusercontent.com/wesiofilhoIF/p100-strata-optmus-X/p100-optmus-0241-special-mitnc/docs/media/p100-optmus-0241-final-summary-simple.png)
+
+</details>
+
+Full report & raw CSVs on `p100-optmus-0241-special-mitnc`: [docs/P100_BENCHMARKS.md](https://github.com/wesiofilhoIF/p100-strata-optmus-X/blob/p100-optmus-0241-special-mitnc/docs/P100_BENCHMARKS.md) · [p100-optmus-0241-benchmarks.csv](https://github.com/wesiofilhoIF/p100-strata-optmus-X/blob/p100-optmus-0241-special-mitnc/docs/data/p100-optmus-0241-benchmarks.csv) · [p100-iq3xxs-0241-1h-agentic-turns.csv](https://github.com/wesiofilhoIF/p100-strata-optmus-X/blob/p100-optmus-0241-special-mitnc/docs/data/p100-iq3xxs-0241-1h-agentic-turns.csv) · [p100-iq3xxs-0241-1h-telemetry-1hz.csv](https://github.com/wesiofilhoIF/p100-strata-optmus-X/blob/p100-optmus-0241-special-mitnc/docs/data/p100-iq3xxs-0241-1h-telemetry-1hz.csv).
 
 ---
 
@@ -131,7 +164,7 @@ Full documentation: [`docs/CLI-OPTMUS.md`](docs/CLI-OPTMUS.md) and [`packaging/a
 - [x] Integrate optional NemoChonk P100 target and NVFP4 kernels
 - [x] Test/UBSan cleanup of the CPU components: `ctest --preset p100-optmus-cpu-san` (ASan + UBSan, UBSan non-recoverable) passes 262/262 (252 run, 10 skipped for missing hardware such as AVX-512). Not covered: GPU code paths, which need CUDA and a Tesla P100
 - [x] Snapshot sanitization scan of the tracked files at `HEAD` (token-shaped strings, private keys, personal paths): clean. The git history itself was not scanned
-- [ ] Publish only after the owner confirms the licence of the ported Special kernels and decides about the large `docs/media` and `docs/bench-results` files
+- [ ] Decide about the large `docs/media` and `docs/bench-results` files (Special-Kernels licence already confirmed on `p100-optmus-0241-special-mitnc`)
 - [x] Hardware arrival (Tesla P100 PCIe 16 GB): arrived and used for the v0.2.41 branch, not for the code on `main`
 - [ ] Parity & correctness testing on GPU (every opt-in flag vs. stock baseline): some greedy parity runs are done on the v0.2.41 branch; the full matrix is not
 - [ ] Real benchmarks (prefill / decode / VRAM / host RAM) and tuning: first benchmarks are on the v0.2.41 branch; tuning is still open
@@ -143,9 +176,11 @@ Full documentation: [`docs/CLI-OPTMUS.md`](docs/CLI-OPTMUS.md) and [`packaging/a
 This repository builds on MIT-licensed open-source work:
 
 - **[Niko1221/Strata](https://github.com/Niko1221/Strata)** — upstream inference engine (MIT)
-- **[zzzprojectpage/P100-Strata-Special-Kernels](https://github.com/zzzprojectpage/P100-Strata-Special-Kernels)** — Pascal `sm_60` kernels, NVFP4, and NemoChonk P100 code (MIT — see `notices/P100-STRATA-SPECIAL-KERNELS.txt`)
+- **[zzzprojectpage/P100-Strata-Special-Kernels](https://github.com/zzzprojectpage/P100-Strata-Special-Kernels)** — Pascal `sm_60` kernels, NVFP4, and NemoChonk P100 code (MIT on `main` through `eb3d2e474`; `p100-optmus-0241-special-mitnc` also includes MITNC-1.0 code from `511a175` — see `notices/P100-STRATA-SPECIAL-KERNELS.txt`)
 - **[qr0n/p100-strata](https://github.com/qr0n/p100-strata)** — `HFMA2` gate/up backend for P100 (MIT — see `notices/QR0N-P100-STRATA.txt`)
 - **Project-Neo** — additional `sm_60` prefill, Q8, HC, and MTP optimizations
+
+> License note: this `main` branch (`v0.2.35`) carries only the MIT ports (through `eb3d2e474`). Branch `p100-optmus-0241-special-mitnc`, which produced these results, also includes MIT + NO CLAUDE (`MITNC-1.0`) code (from `511a175`), which is not OSI open source; see that branch's `notices/P100-STRATA-SPECIAL-KERNELS.txt`.
 
 All original copyright and license notices are preserved.
 
