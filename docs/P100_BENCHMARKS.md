@@ -4,7 +4,7 @@
 
 ![Tesla P100 Consolidated Benchmark & 1-Hour Endurance Summary](media/p100-optmus-0241-final-summary.png)
 
-Plain-language summary charts: [English](media/p100-optmus-0241-final-summary-simple.png) · [PT-BR](media/p100-optmus-0241-resumo-leigos-ptbr.png) · Detailed 4-panel breakdown chart: [media/p100-optmus-0241-benchmarks.png](media/p100-optmus-0241-benchmarks.png).
+Technical summary in PT-BR: [media/p100-optmus-0241-final-summary-ptbr.png](media/p100-optmus-0241-final-summary-ptbr.png) · Plain-language summary charts: [English](media/p100-optmus-0241-final-summary-simple.png) · [PT-BR](media/p100-optmus-0241-resumo-leigos-ptbr.png) · Detailed 4-panel breakdown chart: [media/p100-optmus-0241-benchmarks.png](media/p100-optmus-0241-benchmarks.png).
 
 Raw measurements: [`docs/data/p100-optmus-0241-benchmarks.csv`](data/p100-optmus-0241-benchmarks.csv) · [`docs/data/p100-iq3xxs-0241-1h-agentic-turns.csv`](data/p100-iq3xxs-0241-1h-agentic-turns.csv) · [`docs/data/p100-iq3xxs-0241-1h-telemetry-1hz.csv`](data/p100-iq3xxs-0241-1h-telemetry-1hz.csv).
 
@@ -129,3 +129,14 @@ To validate long-duration thermal, power, memory, and inference stability under 
 | **Card VRAM / NVIDIA Xids** | **15,596 MiB median** (`15,854 MiB` peak) / **0 Xids** | Flat VRAM across all 78 turns (zero memory leak); `clocks_event_reasons = 0x0` |
 
 - **Compaction note:** Phases 1 and 2 pushed OpenCode's compaction summary past its client-configured `8,192`-token output ceiling (`114.6K` and `113.3K` prompts generating `8,192` tokens at `49.6` and `50.4 tok/s`), while Phases 3, 4 (which compacted cleanly from `116.5K` → `49.0K` and completed at `52.8 tok/s`), and 5 completed end-to-end with verified line-by-line code audits. All 78 engine requests completed cleanly with `0` NVIDIA Xids.
+
+### 2.5 256K Long-Context Validation (`--max-context 262144 --kv int8 --kv-resident 65536 --spec 4`, `IQ2_S` + CPU Vision `0.2.41`)
+
+Using the ~2.6 GiB VRAM headroom left by `0.2.41` `IQ2_S`, we configured a dedicated **256K (`262,144`)** profile with **`--kv int8 --kv-resident 65536`** (keeping the same 25% VRAM-resident ratio as `32,768 / 131,072`, with `2.58 GiB` of pinned host RAM for the full 256K INT8 KV cache) and tested a single-shot **`211,848`-token prompt** (`81%` of 256K, `0%` KV reuse: 2× full *Frankenstein* novel + 3 unique needle blocks planted at token ~100, ~106,000, and ~211,000, `temperature=0`, `max_tokens=1024`):
+
+| Build / Config | Prompt Tokens | Cold Prefill (tok/s) | Decode (tok/s) | MTP Accept | KV VRAM Hit | Resident Experts | Peak VRAM | Temp / Avg & Peak Power | Accuracy / Xids |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **Fork `0.2.41` · `IQ2_S` + CPU Vision (`256K INT8`)** | **211,848** (81% of 256K) | **512.9** (413.1 s) | **61.9** (589 tok in 9.51 s) | **375 / 532 (70.5%)** | **95.93%** (630.4 MiB RAM read) | **10,240 / 10,240** | **14,170 MiB** (13.84 GiB; 1,724 MiB eng. free) | 65 → 76 °C / **91.1 W avg** (135.1 W pk) | **9/9 exact verbatim** · **0 Xids** |
+
+- **Why 212K `INT8` ran faster than 106K `q4_0`:** switching KV cache from `q4_0` to `int8` activates both Pascal `sm_60` INT8 attention fast paths (`STRATA_PATTN_SM60=1` in prefill and `STRATA_ATTN_SM60_HFMA2=1` FlashDecoding in decode), delivering **`512.9 tok/s` cold prefill** and **`61.9 tok/s` decode** at **211,848 tokens** while keeping **all `10,240 / 10,240` experts resident**, `~1.72 GiB` engine-free VRAM after CUDA verify graph capture (`T=1..6, 12`), `91.1 W` average power, `76 °C` peak temp, and `0` NVIDIA Xids.
+- **9/9 exact recall:** retrieved all 3 start needles (codeword, researcher, observatory), all 3 midpoint needles at ~106K tokens (codeword, vessel, cargo), both end needles at ~211K tokens (codeword, checksum), and the exact verbatim final sentence of *Frankenstein*.

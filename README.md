@@ -6,7 +6,7 @@ A **Tesla P100 (`sm_60`)** fork of [Strata](https://github.com/Niko1221/Strata) 
 > Built with CUDA 12.8 (`sm_60`, `q4_lite`) and tested live on a physical Tesla P100 PCIe 16 GB (210 W cap, 80 °C SoftCeiling, 16 GB host RAM, zero manual kernel switches on `0.2.41`; single runs except 16K `IQ2_S` which is the median of 3 alternating unthrottled runs; all `%` gains compare strictly same-quant, apples-to-apples configs):
 > - **16K (`15,999` tok, `IQ3_XXS`, `--kv int8 --spec 4`):** **932.85 tok/s prefill (+40.2%) / 110.83 tok/s decode (+36.9%)** vs unthrottled upstream `0.2.38` (`128/128` greedy parity vs fork `0.2.38`, `10,240/10,240` experts resident).
 > - **16K (`15,999` tok, `IQ2_S`, `--kv int8 --spec 4`, 3× alternating unthrottled median):** **942.62 tok/s prefill (+43.1%) / 119.01 tok/s decode (+34.2%)** (`-694 MiB` VRAM, `-4 °C` peak, `-26.9 W` avg / `-42.2 W` peak power vs unthrottled `0.2.38 IQ2_S`, `10,240/10,240` experts resident).
-> - **128K long context (`IQ2_S` + CPU vision, `--kv q4_0 --spec 4`):** **467.6 tok/s prefill (+31.5%) / 46.7 tok/s decode (+30.8%)** on a **106,002-token** full-book *Frankenstein* single-shot prompt vs `0.2.38 IQ2_S` (`-820 MiB` VRAM, **5/5** exact verbatim recall on both), and **52.5 tok/s decode at 118,884 tokens (90.7% of 128K)** in multi-turn OpenCode sessions.
+> - **128K & 256K long context (`IQ2_S` + CPU vision, `--spec 4`):** **467.6 tok/s prefill (+31.5%) / 46.7 tok/s decode (+30.8%)** on **106,002 tokens** (*Frankenstein* 1-shot, `--kv q4_0`, `-820 MiB` VRAM, **5/5** exact), **52.5 tok/s** at **118,884 tokens** in multi-turn OpenCode, and **512.9 tok/s prefill / 61.9 tok/s decode** on **211,848 tokens (81% of 256K, `--kv int8 --kv-resident 65536`)** with **9/9 exact recall** (`14,170 MiB` VRAM, `91.1 W` avg, `0` Xids).
 > - **1-hour continuous live agentic endurance (`IQ3_XXS`, `3,715 s` @ `1 Hz` telemetry):** **78 live OpenCode turns**, **123,251 tokens generated** at **50.3 tok/s** weighted average (`42.5–90.4 tok/s`), peak **122,763 tokens in-flight (93.7% of 128K)**, `92.4%` KV prefix reuse (`4.99M` tokens), `74.6%` MTP accept, `75 °C` median / `77 °C` max, `86.2 W` avg (`202.8 W` pk), flat VRAM, and **`0` NVIDIA Xids**.
 
 ---
@@ -27,7 +27,7 @@ This merge and integration effort was put together using **Claude**, **ChatGPT**
 
 ![Tesla P100 Consolidated Benchmark & 1-Hour Endurance Summary](docs/media/p100-optmus-0241-final-summary.png)
 
-Full breakdown, thermal caveats, plain-language summary ([English](docs/media/p100-optmus-0241-final-summary-simple.png) · [PT-BR](docs/media/p100-optmus-0241-resumo-leigos-ptbr.png)), detailed 4-panel chart ([docs/media/p100-optmus-0241-benchmarks.png](docs/media/p100-optmus-0241-benchmarks.png)), and raw CSVs: [docs/P100_BENCHMARKS.md](docs/P100_BENCHMARKS.md) · [benchmarks.csv](docs/data/p100-optmus-0241-benchmarks.csv) · [1h-turns.csv](docs/data/p100-iq3xxs-0241-1h-agentic-turns.csv) · [1h-telemetry-1hz.csv](docs/data/p100-iq3xxs-0241-1h-telemetry-1hz.csv). All percentage deltas compare strictly **same-quant, apples-to-apples configurations**.
+Full breakdown, thermal caveats, PT-BR technical summary ([PT-BR](docs/media/p100-optmus-0241-final-summary-ptbr.png)), plain-language summary ([English](docs/media/p100-optmus-0241-final-summary-simple.png) · [PT-BR](docs/media/p100-optmus-0241-resumo-leigos-ptbr.png)), detailed 4-panel chart ([docs/media/p100-optmus-0241-benchmarks.png](docs/media/p100-optmus-0241-benchmarks.png)), and raw CSVs: [docs/P100_BENCHMARKS.md](docs/P100_BENCHMARKS.md) · [benchmarks.csv](docs/data/p100-optmus-0241-benchmarks.csv) · [1h-turns.csv](docs/data/p100-iq3xxs-0241-1h-agentic-turns.csv) · [1h-telemetry-1hz.csv](docs/data/p100-iq3xxs-0241-1h-telemetry-1hz.csv). All percentage deltas compare strictly **same-quant, apples-to-apples configurations**.
 
 ### Short & Medium Context (`--kv int8 --spec 4 --greedy --max-new 128`)
 
@@ -42,7 +42,7 @@ Full breakdown, thermal caveats, plain-language summary ([English](docs/media/p1
 | **16K (`15,999` tok) — Fork `0.2.38` · `IQ2_S` (3× median)** | 50 → 69 °C | 658.94 | 88.65 | 30.3 (3.94) | 0.000 ms | 10,240 / 10,240 | 128.9 W avg (236.2 W pk) / 1303..1328 MHz | 14,926 MiB |
 | **16K (`15,999` tok) — Fork `0.2.41` · `IQ2_S` (3× median)** | 52 → 65 °C | **942.62** (+43.1%) | **119.01** (+34.2%) | **25.6** (2.71) | **0.000 ms** | **10,240 / 10,240** | **102.0 W avg (193.9 W pk) / 1316..1328 MHz** | **14,232 MiB** |
 
-### 128K Long Context (`--max-context 131072 --kv q4_0 --kv-resident 32768 --spec 4`)
+### 128K & 256K Long Context (`--spec 4`, `--kv q4_0` / `--kv int8`)
 
 | Build / Workload | Prompt Tokens | Prefill (tok/s) | Decode (tok/s) | Resident Experts | Peak VRAM | Start → Peak Temp / Avg Power (Peak) | Accuracy / Notes |
 |---|---:|---:|---:|---:|---:|---:|---|
@@ -50,6 +50,7 @@ Full breakdown, thermal caveats, plain-language summary ([English](docs/media/p1
 | **Fork `0.2.38` · `IQ2_S` + CPU Vision** (*Frankenstein* 1-shot) | **106,002** | 355.7 | 35.7 | 10,240 / 10,240 | 14,344 MiB (14.0 GiB) | 55 → 78 °C / 109.7 W (243.0 W pk) | **5/5 exact verbatim** · MTP 62.5% · 0 Xids |
 | **Fork `0.2.41` · `IQ2_S` + CPU Vision** (*Frankenstein* 1-shot) | **106,002** | **467.6** (+31.5%) | **46.7** (+30.8%) | **10,240 / 10,240** | **13,524 MiB (13.2 GiB, -820 MiB)** | 69 → 76 °C / 91.1 W (129.2 W pk) | **5/5 exact verbatim** · MTP 57.9% · 0 Xids |
 | **Fork `0.2.41` · `IQ2_S` + CPU Vision** (OpenCode 90.7% ctx) | **118,884** | **398.0** (incr.) | **52.5** | **10,240 / 10,240** | — | — | 97.5% KV VRAM hit · 2,545 tok · 0 Xids |
+| **Fork `0.2.41` · `IQ2_S` + CPU Vision** (256K `INT8` 1-shot) | **211,848** (81% 256K) | **512.9** (413.1 s) | **61.9** | **10,240 / 10,240** | **14,170 MiB (13.8 GiB)** | 65 → 76 °C / **91.1 W** (135.1 W pk) | **9/9 exact verbatim** · MTP 70.5% · 95.9% KV hit · 0 Xids |
 | **Fork `0.2.41` · `IQ3_XXS`** (OpenCode `a3f0c0952` audit) | **27.6K → 52.3K** | **812.6** (T1 cold) | **86.9 → 51.4** | **10,240 / 10,240** | 15,520 MiB card total (556 MiB eng. free) | 71–75 °C | 5 turns · 15,459 tok · MTP 74.5% · 98.3%–99.8% KV hit · [SVG](docs/media/p100-iq3xxs-0241-agentic.svg) |
 | **Fork `0.2.41` · `IQ3_XXS`** (1h endurance @ 1 Hz) | **26.8K → 116.5K** (122.8K in-flight) | **404.7** avg (**822.7** T1 cold) | **50.3** avg (42.5–90.4) | **10,240 / 10,240** | 15,596 MiB med (15,854 MiB pk) | 56 → 77 °C (75 °C med) / 86.2 W (202.8 W pk) | 61.9 min · 78 turns · 123,251 tok · MTP 74.6% · 97.7%–99.7% KV hit · 0 Xids |
 
@@ -184,7 +185,7 @@ Full documentation: [`docs/CLI-OPTMUS.md`](docs/CLI-OPTMUS.md) and [`packaging/a
 - [x] Snapshot sanitization scan of the tracked files at `HEAD` (token-shaped strings, private keys, personal paths; full git history not scanned): clean
 - [x] Hardware arrival (Tesla P100 PCIe 16 GB)
 - [x] Live GPU validation & 16K `IQ3_XXS` greedy parity (`128/128` exact match vs fork `0.2.38`, `0` NVIDIA Xids)
-- [x] Real benchmarks (`IQ3_XXS` 16K: `932.85 / 110.83 tok/s`; `IQ2_S` 16K 3× median: `942.62 / 119.01 tok/s`; `IQ2_S` 106K *Frankenstein*: `467.6 / 46.7 tok/s`, `5/5` verbatim; `IQ3_XXS` 61.9-min 1 Hz agentic endurance: `78` turns, `123,251` tok @ `50.3 tok/s` avg, `0` Xids)
+- [x] Real benchmarks (`IQ3_XXS` 16K: `932.85 / 110.83 tok/s`; `IQ2_S` 16K 3× median: `942.62 / 119.01 tok/s`; `IQ2_S` 106K *Frankenstein*: `467.6 / 46.7 tok/s`, `5/5` verbatim; `IQ2_S` 256K `INT8` (`211.8K` tok): `512.9 / 61.9 tok/s`, `9/9` exact; `IQ3_XXS` 61.9-min 1 Hz agentic endurance: `78` turns, `123,251` tok @ `50.3 tok/s` avg, `0` Xids)
 - [x] MITNC-1.0 license notice (`notices/P100-STRATA-SPECIAL-KERNELS.txt`) confirmed by owner for default-enabled ported kernels (`kq_dense_sm60.cuh`), and `g_hc_scratch` restored to separate per-class pairs in `engine/src/core/native_dense.cpp` for concurrent batch-serving & graph-capture safety
 
 ---
