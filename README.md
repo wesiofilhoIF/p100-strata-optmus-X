@@ -2,10 +2,10 @@
 
 A **Tesla P100 (`sm_60`)** fork of [Strata](https://github.com/Niko1221/Strata) (rebased onto `v0.2.41` / engine `0.1.93`), bringing together community Pascal optimizations with out-of-the-box GP100 defaults and full switch-gated fallback.
 
-> **Status: validated on real Tesla P100 PCIe 16 GB hardware (2026-12-28).**
-> Built with CUDA 12.8 (`sm_60`, `q4_lite`) and tested live on a physical Tesla P100 PCIe 16 GB (210 W cap, 80 °C SoftCeiling, 16 GB host RAM, zero manual kernel switches on `0.2.41`, single runs; all `%` gains compare strictly same-quant, apples-to-apples configs):
+> **Status: validated on real Tesla P100 PCIe 16 GB hardware (2026-12-29).**
+> Built with CUDA 12.8 (`sm_60`, `q4_lite`) and tested live on a physical Tesla P100 PCIe 16 GB (210 W cap, 80 °C SoftCeiling, 16 GB host RAM, zero manual kernel switches on `0.2.41`; single runs except 16K `IQ2_S` which is the median of 3 alternating unthrottled runs; all `%` gains compare strictly same-quant, apples-to-apples configs):
 > - **16K (`15,999` tok, `IQ3_XXS`, `--kv int8 --spec 4`):** **932.85 tok/s prefill (+40.2%) / 110.83 tok/s decode (+36.9%)** vs unthrottled upstream `0.2.38` (`128/128` greedy parity vs fork `0.2.38`, `10,240/10,240` experts resident).
-> - **16K (`15,999` tok, `IQ2_S`, `--kv int8 --spec 4`, `66 °C` start both):** **759.28 tok/s prefill (+75.2%) / 92.76 tok/s decode (+58.6%)** (`-702 MiB` VRAM vs `0.2.38 IQ2_S`, `10,240/10,240` experts resident).
+> - **16K (`15,999` tok, `IQ2_S`, `--kv int8 --spec 4`, 3× alternating unthrottled median):** **942.62 tok/s prefill (+43.1%) / 119.01 tok/s decode (+34.2%)** (`-694 MiB` VRAM, `-4 °C` peak, `-26.9 W` avg / `-42.2 W` peak power vs unthrottled `0.2.38 IQ2_S`, `10,240/10,240` experts resident).
 > - **128K long context (`IQ2_S` + CPU vision, `--kv q4_0 --spec 4`):** **467.6 tok/s prefill (+31.5%) / 46.7 tok/s decode (+30.8%)** on a **106,002-token** full-book *Frankenstein* single-shot prompt vs `0.2.38 IQ2_S` (`-820 MiB` VRAM, **5/5** exact verbatim recall on both), and **52.5 tok/s decode at 118,884 tokens (90.7% of 128K)** in multi-turn OpenCode sessions, with `0` NVIDIA Xids.
 
 ---
@@ -38,8 +38,8 @@ Full breakdown, thermal caveats, and raw data: [docs/P100_BENCHMARKS.md](docs/P1
 | **16K (`15,999` tok) — Fork `0.2.38` · `IQ3_XXS` (throttled)** | 65 → 74 °C | 506.61 | 59.50 | 52.5 (6.99) | 39.199 ms | 10,223 / 10,240 | 220.9 W pk / 797..1328 MHz | 15,602 MiB |
 | **16K (`15,999` tok) — Pure Strata v12 + 42 envs · `IQ3_XXS`** | 64 → 72 °C | 776.35 | 88.88 | 32.0 (2.99) | 0.000 ms | 10,240 / 10,240 | 207.5 W pk / 974..1328 MHz | 15,046 MiB |
 | **16K (`15,999` tok) — Fork `0.2.41` · `IQ3_XXS`** | 59 → 72 °C | **932.85** (+40.2% vs upstr.) | **110.83** (+36.9% vs upstr.) | **28.2** (3.11) | **0.000 ms** | **10,240 / 10,240** | **209.0 W pk / 1328 MHz** | **15,070 MiB** |
-| **16K (`15,999` tok) — Fork `0.2.38` · `IQ2_S`** | 66 → 75 °C | 433.27 | 58.47 | 46.6 (6.12) | 0.000 ms | 10,240 / 10,240 | 98.4 W avg (182.2 W pk) / 759..1316 MHz | 14,926 MiB |
-| **16K (`15,999` tok) — Fork `0.2.41` · `IQ2_S`** | 66 → 73 °C | **759.28** (+75.2%) | **92.76** (+58.6%) | **32.9** (3.38) | **0.000 ms** | **10,240 / 10,240** | **94.8 W avg (173.0 W pk) / 974..1316 MHz** | **14,224 MiB** |
+| **16K (`15,999` tok) — Fork `0.2.38` · `IQ2_S` (3× median)** | 50 → 69 °C | 658.94 | 88.65 | 30.3 (3.94) | 0.000 ms | 10,240 / 10,240 | 128.9 W avg (236.2 W pk) / 1303..1328 MHz | 14,926 MiB |
+| **16K (`15,999` tok) — Fork `0.2.41` · `IQ2_S` (3× median)** | 52 → 65 °C | **942.62** (+43.1%) | **119.01** (+34.2%) | **25.6** (2.71) | **0.000 ms** | **10,240 / 10,240** | **102.0 W avg (193.9 W pk) / 1316..1328 MHz** | **14,232 MiB** |
 
 ### 128K Long Context (`--max-context 131072 --kv q4_0 --kv-resident 32768 --spec 4`)
 
@@ -54,7 +54,7 @@ Full breakdown, thermal caveats, and raw data: [docs/P100_BENCHMARKS.md](docs/P1
 - **Greedy parity (`0.2.41` defaults vs fork `0.2.38`):** `128/128` exact match at 16K `IQ3_XXS` (`41` rounds, `3.15 tok/round`), and `74/128` common prefix at 2K `IQ3_XXS` and 16K `IQ2_S`, with `0` NVIDIA Xids.
 - **128K serving validation (`--max-context 131072 --kv q4_0 --kv-resident 32768 --mtp ... --spec 4`):** `10,240 / 10,240` experts resident (`15,392 MiB` idle / `15,600 MiB` peak on `IQ3_XXS`; `13,524 MiB` peak on `IQ2_S` + CPU vision), zero-doorbell device hit path active, verify CUDA graphs captured cleanly for `T=1..6, 12`, `0` NVIDIA Xids.
 - **Key fixes unlocking these numbers out of the box:**
-  1. `STRATA_NATIVE_DENSE_ARENA=1` + `STRATA_ROPE_TABLE_SKIP=1` (-5 to -32 MiB) cut ~532–562 MiB of VRAM overhead on `IQ3_XXS` (2K–16K) and ~702–820 MiB on `IQ2_S` (16K–106K), largely by eliminating per-matrix CUDA slab fragmentation, fitting all `10,240 / 10,240` routed experts into VRAM and removing `39.2 ms/round` ring waits (`g_hc_scratch` keeps separate per-class pairs — 8 MiB on `q4_lite` — for concurrent batch-serving and CUDA graph-capture safety).
+  1. `STRATA_NATIVE_DENSE_ARENA=1` + `STRATA_ROPE_TABLE_SKIP=1` (-5 to -32 MiB) cut ~532–562 MiB of VRAM overhead on `IQ3_XXS` (2K–16K) and ~694–820 MiB on `IQ2_S` (16K–106K), largely by eliminating per-matrix CUDA slab fragmentation, fitting all `10,240 / 10,240` routed experts into VRAM and removing `39.2 ms/round` ring waits (`g_hc_scratch` keeps separate per-class pairs — 8 MiB on `q4_lite` — for concurrent batch-serving and CUDA graph-capture safety).
   2. Added `kq_dense_sm60.cuh` (`STRATA_KQ_DENSE_SM60=1`, MITNC-1.0) hooked into `native_mmvq.cu` (composing cleanly after `q8_packed_mmvq` and bypassing `native_mmvq_il_supported` for covered types).
   3. Fixed `Gemm::bf16()` (`pascal_hgemm` FP16 path with `mult=1` scratch), `Gemm::f16_impl()` (`!took_moe`), and `q4_lite` `2048x512`/`512x2048` shapes in `engine/src/prefill/gemm.cu`.
   4. Enabled the verified GP100 stack by default in `nv_defaults.cpp` (`STRATA_IQ_SM60_IMPL=xmad`, `STRATA_KQ_EXPERT_SM60=1`, `STRATA_KQ_DENSE_SM60=1`, `STRATA_HGEMM_SM60=3`, `STRATA_PATTN_SM60=1`, `STRATA_SELECT_SIMT=3`, `STRATA_ATTN_SM60_HFMA2=1`, `STRATA_Q8_INPLACE_MIN_OUT=128`, `STRATA_GR_Q8_SM60=12`, `STRATA_MTP_HC_Q8=1`, `STRATA_VERIFY_DEVICE_HITS=1`, `STRATA_NATIVE_DENSE_ARENA=1`, `STRATA_ROPE_TABLE_SKIP=1`, and prefill fast switches).
@@ -182,7 +182,7 @@ Full documentation: [`docs/CLI-OPTMUS.md`](docs/CLI-OPTMUS.md) and [`packaging/a
 - [x] Snapshot sanitization scan of the tracked files at `HEAD` (token-shaped strings, private keys, personal paths; full git history not scanned): clean
 - [x] Hardware arrival (Tesla P100 PCIe 16 GB)
 - [x] Live GPU validation & 16K `IQ3_XXS` greedy parity (`128/128` exact match vs fork `0.2.38`, `0` NVIDIA Xids)
-- [x] Real benchmarks (`IQ3_XXS` 16K: `932.85 / 110.83 tok/s`; `IQ2_S` 16K: `759.28 / 92.76 tok/s`; `IQ2_S` 106K *Frankenstein*: `467.6 / 46.7 tok/s`, `5/5` verbatim)
+- [x] Real benchmarks (`IQ3_XXS` 16K: `932.85 / 110.83 tok/s`; `IQ2_S` 16K 3× median: `942.62 / 119.01 tok/s`; `IQ2_S` 106K *Frankenstein*: `467.6 / 46.7 tok/s`, `5/5` verbatim)
 - [x] MITNC-1.0 license notice (`notices/P100-STRATA-SPECIAL-KERNELS.txt`) confirmed by owner for default-enabled ported kernels (`kq_dense_sm60.cuh`), and `g_hc_scratch` restored to separate per-class pairs in `engine/src/core/native_dense.cpp` for concurrent batch-serving & graph-capture safety
 
 ---

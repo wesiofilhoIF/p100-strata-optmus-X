@@ -1,6 +1,6 @@
 # Tesla P100 PCIe 16 GB (`sm_60`) — Optmus v0.2.41 vs v0.2.38 Benchmarks
 
-> **Measured on:** Tesla P100 PCIe 16 GB (210 W power cap, 80 °C SoftCeiling), 16 GB host RAM, CUDA 12.8, `q4_lite` build, **zero manual kernel switches** on `0.2.41`. Single runs. All percentage deltas compare strictly **same-quant, apples-to-apples configurations** (`IQ3_XXS` vs unthrottled `IQ3_XXS`, and `IQ2_S` vs `IQ2_S`).
+> **Measured on:** Tesla P100 PCIe 16 GB (210 W power cap, 80 °C SoftCeiling), 16 GB host RAM, CUDA 12.8, `q4_lite` build, **zero manual kernel switches** on `0.2.41`. Single runs except 16K `IQ2_S` (median of 3 alternating unthrottled runs). All percentage deltas compare strictly **same-quant, apples-to-apples configurations** (`IQ3_XXS` vs unthrottled `IQ3_XXS`, and `IQ2_S` vs unthrottled `IQ2_S`).
 
 ![Tesla P100 Benchmarks](media/p100-optmus-0241-benchmarks.png)
 
@@ -24,14 +24,29 @@ Raw measurements: [`docs/data/p100-optmus-0241-benchmarks.csv`](data/p100-optmus
 - **Thermal caveat on 16K `IQ3_XXS`:** the earlier fork `0.2.38` run (`506.61 / 59.50 tok/s`) started hotter (`65 °C`) and throttled down to `797 MHz`, and the `Pure Strata v12 + 42 envs` run started at `64 °C` (`974..1328 MHz`). Against the unthrottled `upstream 0.2.38` run (`56 °C` start, `1328 MHz`), `0.2.41` gains **+40.2% prefill / +36.9% decode** and cuts `-564 MiB` VRAM.
 - **Greedy parity (`IQ3_XXS`):** `128 / 128` exact match at 16K (`41` rounds, `3.15 tok/round`) and `74 / 128` common prefix at 2K against fork `0.2.38`, with `0` NVIDIA Xids.
 
-### 1.2 `Qwen4-35B-A3B-GSQ-RCO-IQ2_S` (identical `15,999`-token prompt & flags, `66 °C` start temp on both)
+### 1.2 `Qwen4-35B-A3B-GSQ-RCO-IQ2_S` (identical `15,999`-token prompt & flags, median of 3 alternating unthrottled runs)
 
 | Prompt / Build | Start → Peak Temp | Prefill (tok/s) | Decode (tok/s) | Rounds / MTP (accept %) | Ring Wait | Resident Experts | Avg & Peak Power / SM Clk | Peak VRAM |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| **16K — Fork `0.2.38`** | 66 → 75 °C | 433.27 (36.93 s) | 58.47 (2.19 s) | 47 rds · 6.12 ms/rd (82.0%) | 0.000 ms | 10,240 / 10,240 | 98.4 W avg (182.2 W pk) / 759..1316 MHz | 14,926 MiB |
-| **16K — Fork `0.2.41` (defaults)** | 66 → 73 °C | **759.28** (**+75.2%**, 21.07 s) | **92.76** (**+58.6%**, 1.38 s) | **42 rds · 3.38 ms/rd** (82.2%) | **0.000 ms** | **10,240 / 10,240** | **94.8 W avg (173.0 W pk) / 974..1316 MHz** | **14,224 MiB** (-702 MiB) |
+| **16K — Fork `0.2.38`** (median of 3) | 50 → 69 °C | 658.94 (24.28 s) | 88.65 (1.44 s) | 47 rds · 3.94 ms/rd (82.0%) | 0.000 ms | 10,240 / 10,240 | 128.9 W avg (236.2 W pk) / 1303..1328 MHz | 14,926 MiB |
+| **16K — Fork `0.2.41` (defaults)** (median of 3) | 52 → 65 °C | **942.62** (**+43.1%**, 16.97 s) | **119.01** (**+34.2%**, 1.08 s) | **42 rds · 2.71 ms/rd** (83.8%) | **0.000 ms** | **10,240 / 10,240** | **102.0 W avg (193.9 W pk) / 1316..1328 MHz** | **14,232 MiB** (-694 MiB) |
 
-- Both `0.2.38` and `0.2.41` started at `66 °C` and held all `10,240 / 10,240` `IQ2_S` experts in VRAM (`0.000 ms` ring wait). Output matched on the first `74 / 128` greedy tokens (so speculative round counts also differed: `47` vs `42` rounds), with `0` NVIDIA Xids.
+**Per-run alternating breakdown (`0.2.38` ↔ `0.2.41`, `nvidia-smi` 0.5 s polling, `clocks_event_reasons.active = 0x0000000000000000` on all clean runs):**
+
+| Run (chronological) | Status | Start → Peak Temp | Active SM Clk | Avg / Peak Power | Peak VRAM | Prefill (tok/s) | Decode (tok/s) | Rounds / MTP |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| `0.2.38` slot 1 (attempt 1) | `THROTTLED` (repeated) | 55 → 72 °C | 974..1328 MHz | 130.9 / 234.5 W | 14,926 MiB | 639.71 | 71.78 | 47 · 4.97 ms (82.0%) |
+| `0.2.38` slot 1 (clean #1) | **CLEAN** | 53 → 71 °C | 1316..1316 MHz | 123.4 / 237.1 W | 14,926 MiB | 658.94 | 88.65 | 48 · 3.88 ms (82.7%) |
+| `0.2.41` slot 1 (clean #1) | **CLEAN** | 53 → 67 °C | 1328..1328 MHz | 106.2 / 193.9 W | 14,232 MiB | 943.80 | 119.02 | 42 · 2.71 ms (83.8%) |
+| `0.2.38` slot 2 (attempt 1) | `THROTTLED` (repeated) | 53 → 72 °C | 974..1328 MHz | 133.5 / 239.0 W | 14,926 MiB | 658.83 | 71.50 | 47 · 4.97 ms (82.0%) |
+| `0.2.38` slot 2 (attempt 2) | `THROTTLED` (repeated) | 54 → 72 °C | 974..1328 MHz | 121.5 / 232.1 W | 14,926 MiB | 648.12 | 70.47 | 47 · 4.93 ms (81.8%) |
+| `0.2.38` slot 2 (clean #2) | **CLEAN** | 50 → 69 °C | 1303..1316 MHz | 128.9 / 235.7 W | 14,926 MiB | 652.01 | 89.78 | 47 · 3.95 ms (82.0%) |
+| `0.2.41` slot 2 (clean #2) | **CLEAN** | 52 → 65 °C | 1316..1328 MHz | 101.4 / 197.6 W | 14,232 MiB | 939.59 | 114.17 | 42 · 2.71 ms (82.2%) |
+| `0.2.38` slot 3 (clean #3) | **CLEAN** | 50 → 68 °C | 1316..1328 MHz | 128.9 / 236.2 W | 14,926 MiB | 661.44 | 87.83 | 47 · 3.94 ms (82.0%) |
+| `0.2.41` slot 3 (clean #3) | **CLEAN** | 52 → 65 °C | 1328..1328 MHz | 102.0 / 188.2 W | 14,232 MiB | 942.62 | 119.01 | 42 · 2.70 ms (83.8%) |
+
+- **Why the earlier single run was replaced:** an earlier single-shot run starting at `66 °C` let both builds cross the `72 °C` thermal step-down (`0.2.38` dropped to `759 MHz` → `433.27 / 58.47 tok/s`; `0.2.41` dropped to `974 MHz` → `759.28 / 92.76 tok/s`), inflating the apparent gain to `+75.2% / +58.6%`. Re-testing in 3 alternating pairs from a cool baseline (`50–53 °C`, pair delta `<= 2 °C`, marking and repeating any attempt that stepped down to `974 MHz`) isolates the true unthrottled software gain: **+43.1% prefill / +34.2% decode**, while also running **4 °C cooler** (`65 °C` vs `69 °C` peak), **-26.9 W average / -42.2 W peak power**, and **-694 MiB VRAM** (`0.2.38` tripped the `72 °C` SoftCeiling on 3 attempts from `53–55 °C` due to `232–239 W` bursts; `0.2.41` stayed unthrottled on all 3 attempts).
+- **Greedy parity & Xids (`IQ2_S`):** `128 / 128` exact internal match across all 3 `0.2.38` runs and all 3 `0.2.41` runs; `74 / 128` common prefix between `0.2.41` and `0.2.38` (so speculative round counts differed: `47` vs `42` rounds), all `10,240 / 10,240` experts resident (`0.000 ms` ring wait), and `0` NVIDIA Xids.
 
 ---
 
