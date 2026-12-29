@@ -2,9 +2,11 @@
 
 > **Measured on:** Tesla P100 PCIe 16 GB (210 W power cap, 80 °C SoftCeiling), 16 GB host RAM, CUDA 12.8, `q4_lite` build, **zero manual kernel switches** on `0.2.41`. Single runs except 16K `IQ2_S` (median of 3 alternating unthrottled runs). All percentage deltas compare strictly **same-quant, apples-to-apples configurations** (`IQ3_XXS` vs unthrottled `IQ3_XXS`, and `IQ2_S` vs unthrottled `IQ2_S`).
 
-![Tesla P100 Benchmarks](media/p100-optmus-0241-benchmarks.png)
+![Tesla P100 Consolidated Benchmark & 1-Hour Endurance Summary](media/p100-optmus-0241-final-summary.png)
 
-Raw measurements: [`docs/data/p100-optmus-0241-benchmarks.csv`](data/p100-optmus-0241-benchmarks.csv).
+Detailed 4-panel breakdown chart: [media/p100-optmus-0241-benchmarks.png](media/p100-optmus-0241-benchmarks.png).
+
+Raw measurements: [`docs/data/p100-optmus-0241-benchmarks.csv`](data/p100-optmus-0241-benchmarks.csv) · [`docs/data/p100-iq3xxs-0241-1h-agentic-turns.csv`](data/p100-iq3xxs-0241-1h-agentic-turns.csv) · [`docs/data/p100-iq3xxs-0241-1h-telemetry-1hz.csv`](data/p100-iq3xxs-0241-1h-telemetry-1hz.csv).
 
 ---
 
@@ -107,3 +109,23 @@ After restoring separate per-class `g_hc_scratch` pairs in `engine/src/core/nati
 
 - **Post-`a3f0c0952` VRAM & residency confirmation:** all `10,240 / 10,240` experts (`11.28 GiB`) remained resident in VRAM with `52` `sm_60` default switches active and `T=1..6, 12` verify graphs captured (`290 ms` warm-up). Engine-reported free VRAM at load moved from `564 MiB` to **`556 MiB`** (exact `-8 MiB` delta for separate `g_hc_scratch` pairs; `472 MiB` free per the engine at the first request), while live `nvidia-smi` spot checks showed `15,520 / 16,384 MiB` card total (`15,264 MiB` engine + `256 MiB` idle background CUDA context), `71–75 °C`, and `0` NVIDIA Xids.
 - **Agentic output quality:** across `15,459` generated tokens (`9,970 / 13,378 = 74.5%` weighted MTP acceptance), the local `IQ3_XXS` agent ran real file/shell checks, verified the binary/config/rollback integrity, independently detected that the checkout `HEAD` was 1 docs commit ahead (`9af96a57e`) of `a3f0c0952`, and confirmed the exact `-8 MiB` VRAM delta from the engine log.
+
+### 2.4 1-Hour Continuous Live Agentic Endurance Test (`3,715 s` @ `1 Hz`, `IQ3_XXS` `0.2.41`)
+
+To validate long-duration thermal, power, memory, and inference stability under sustained real tool-calling load, `Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS` (`0.2.41` `a3f0c0952`, `--max-context 131072 --kv q4_0 --kv-resident 32768 --spec 4 --spec-min-p 0.5 --prefill 4096`) ran **5 chained read-only OpenCode codebase-audit phases** for **61.9 minutes (`3,715.0 s`)** while logging hardware telemetry every **1.0 s** ([`p100-iq3xxs-0241-1h-telemetry-1hz.csv`](data/p100-iq3xxs-0241-1h-telemetry-1hz.csv)) alongside all **78 completed engine requests** ([`p100-iq3xxs-0241-1h-agentic-turns.csv`](data/p100-iq3xxs-0241-1h-agentic-turns.csv)):
+
+| Endurance Metric (61.9 min · 1 Hz telemetry) | Measured Value | Notes |
+|---|---:|---|
+| **Duration / Active GPU Duty** | **3,715.0 s (61.9 min)** / **94.3%** | `3,663` loaded 1 Hz samples (`3,455` active compute samples) |
+| **Completed Live Agentic Requests** | **78 turns** | 5 chained read-only engineering audit phases + automatic compaction |
+| **Total Generated Tokens / Weighted Decode** | **123,251 tok** / **50.27 tok/s** | Range `42.5–90.4 tok/s`, median `52.6 tok/s` (`2,451.8 s` total decode) |
+| **New Prefill Tokens / KV Prefix Reuse** | **410,189 tok** (`404.7 tok/s` avg) / **4,990,195 reused (92.4%)** | Chunks `>= 1K` tok: `245.9–822.7 tok/s` (median `363.0 tok/s`) |
+| **Peak Context Reached** | **116,532 prompt / 122,763 in-flight (93.7% of 128K)** | Turn 61 (`116.5K` prompt) decoded `5,973 tok` at `51.5 tok/s`, then compacted cleanly |
+| **MTP Draft Acceptance (`--spec 4`)** | **79,947 / 107,188 (74.59%)** | Zero-doorbell CUDA verify graphs active (`T=1..6, 12`) |
+| **KV Streaming VRAM Hit Rate** | **97.67%–99.65%** (median **98.38%**) | `32,768` resident cells in VRAM + `0.70 GiB` pinned RAM (`10,240/10,240` experts in VRAM) |
+| **GPU Temp (1 Hz, loaded)** | **75.0 °C median** (`56–77 °C`, p95 `76 °C`) | Never touched the `80 °C` SoftCeiling limit over 61.9 min |
+| **GPU Power (1 Hz, loaded)** | **86.2 W avg** (`88.3 W` active avg, **202.8 W peak**) | Strictly below the `210 W` board power cap across all 3,715 s |
+| **Active SM / HBM2 Clocks** | **544–1,328 MHz SM** (`544 MHz` steady-state SoftCeiling) / **715 MHz HBM2** | HBM2 stays at full `732 GB/s`, sustaining `~50 tok/s` decode at `86 W` |
+| **Card VRAM / NVIDIA Xids** | **15,596 MiB median** (`15,854 MiB` peak) / **0 Xids** | Flat VRAM across all 78 turns (zero memory leak); `clocks_event_reasons = 0x0` |
+
+- **Compaction note:** Phases 1 and 2 pushed OpenCode's compaction summary past its client-configured `8,192`-token output ceiling (`114.6K` and `113.3K` prompts generating `8,192` tokens at `49.6` and `50.4 tok/s`), while Phases 3, 4 (which compacted cleanly from `116.5K` → `49.0K` and completed at `52.8 tok/s`), and 5 completed end-to-end with verified line-by-line code audits. All 78 engine requests completed cleanly with `0` NVIDIA Xids.
