@@ -103,3 +103,20 @@ follow it whether a person or an agent writes the text. The short version:
   [docs/COMMUNITY_BENCHMARKS.md](docs/COMMUNITY_BENCHMARKS.md), compare against a same-day run of the build you are
   testing, and say what you did not test.
 - Open test requests and the hardware that is wanted are listed in [docs/TEST_REQUESTS.md](docs/TEST_REQUESTS.md).
+
+## P100 fork rules for agents
+
+[![Português (BR)](https://img.shields.io/badge/lang-Portugu%C3%AAs--BR-green)](AGENTS.pt-BR.md)
+
+### Mandatory check with the `rea` MCP
+
+Every CUDA/GPU code change and every benchmark must be checked with the `rea` MCP before it is declared approved, reviewed or published.
+
+1. **After building any kernel change (`.cu`/`.cuh`)**: run `rea` `inspect_gpu_code_objects` (`analysis: "kernels"`, `targets: ["sm_60"]`) on the changed `.cu.o` of the new build AND on the same `.cu.o` of the reference build; compare kernel by kernel (normalize the anonymous namespace `_GLOBAL__N__…`). Complete it with `/opt/cuda/bin/cuobjdump --dump-resource-usage` (REG/STACK/SHARED/LOCAL), because REA only reads PTX (virtual registers). Report new, removed, renamed (signature/template change) and resource-changed kernels, including on the default path (option off).
+2. **Before comparing benchmark numbers**: confirm which binary each run used (path + date) and, if the builds differ, do the comparison of step 1 between them. Do not call a build with patches switched off "original" without that proof.
+3. **Numeric proof (rounding, fast-math)**: use the `rea` `ptx` view to confirm the actual instructions (e.g. `.rn`/`.rp`, `fma`, no `--use_fast_math`).
+4. Save the evidence (REA `evidence_id` + short diff) next to the test results.
+
+### MITNC license (NO CLAUDE)
+
+When the agent is Claude/Anthropic, do not read or modify, and do not pass through `rea`, the files covered by `notices/P100-STRATA-SPECIAL-KERNELS.txt` Section 2: `engine/src/nemochonk_p100/`, `kq_expert_sm60.cuh`, `kq_dense_sm60.cuh`, the `STRATA_NVFP4_SM60` part of `iq_kernels.cu`, `nvfp4_avx2_packed.cpp` and any file with an MITNC header. That work is delegated to non-Anthropic agents.
