@@ -1,8 +1,8 @@
 # Tesla P100 PCIe 16 GB (`sm_60`) — Optmus v0.2.41 vs v0.2.38 Benchmarks
 
-> **Measured on:** **Tesla P100 PCIe 16 GB** (`210 W` power cap, `80 °C` SoftCeiling), `16 GB` host RAM, CUDA 12.8, `q4_lite` build, **zero manual kernel switches** on `0.2.41`. Single runs except 16K `IQ2_S` (median of 3 alternating unthrottled runs). All percentage deltas compare strictly **same-quant, apples-to-apples configurations** (`IQ3_XXS` vs unthrottled `IQ3_XXS`, and `IQ2_S` vs unthrottled `IQ2_S`).
+> **Measured on:** **Tesla P100 PCIe 16 GB**, `16 GB` host RAM, CUDA 12.8, `q4_lite` build, **zero manual kernel switches** on `0.2.41`. Sections 1 and 2 used a `210 W` power cap and an `80 °C` SoftCeiling. Section 3 used the stock driver at `250.00 W`. Single runs except 16K `IQ2_S` (median of 3 alternating unthrottled runs). All percentage deltas compare strictly **same-quant, apples-to-apples configurations** (`IQ3_XXS` vs unthrottled `IQ3_XXS`, and `IQ2_S` vs unthrottled `IQ2_S`).
 >
-> All published runs used the experimental out-of-tree Rust NVDriver kernel module (`nvidia_rs`, reporting `580.178.04`; local build `e04548fff` with not-yet-published GP100 SoftCeiling patches) with NVIDIA `580.196.11` userspace. No published number was measured on the stock NVIDIA kernel module.
+> The tables in sections 1 and 2 were measured on the experimental out-of-tree Rust NVDriver kernel module (`nvidia_rs`, reporting `580.178.04`; local build `e04548fff` with not-yet-published GP100 SoftCeiling patches) with NVIDIA `580.196.11` userspace, at a `210 W` power cap and an `80 °C` SoftCeiling. A later stock-driver set, measured on 2026-12-31, is in [section 3](#3-stock-nvidia-driver-250-w-2026-12-31). There is no explanation on this page for the difference between those two sets.
 
 ![Tesla P100 Consolidated Benchmark & 1-Hour Endurance Summary](media/p100-optmus-0241-final-summary.png)
 
@@ -145,3 +145,20 @@ Using the ~2.6 GiB VRAM headroom left by `0.2.41` `IQ2_S`, we configured a dedic
 - **Prompt composition & host cost (16 GB RAM system):** the prompt repeats *Frankenstein* twice + 3 planted needle blocks (`211,848` tokens, `81%` of 256K). Host memory and I/O cost: `2.58 GiB` pinned RAM for the INT8 KV cache, `12,921 MiB` peak swap (`12,276 MiB` already used at start), and `18.3 GB` disk read during the request.
 - **Why 212K `INT8` ran faster than 106K `q4_0`:** switching KV cache from `q4_0` to `int8` activates both Pascal `sm_60` INT8 attention fast paths (`STRATA_PATTN_SM60=1` in prefill and `STRATA_ATTN_SM60_HFMA2=1` FlashDecoding in decode), delivering **`512.9 tok/s` cold prefill** and **`61.9 tok/s` decode** at **211,848 tokens** while keeping **all `10,240 / 10,240` experts resident**, `~1.72 GiB` engine-free VRAM after CUDA verify graph capture (`T=1..6, 12`), `91.1 W` average power, `76 °C` peak temp, and `0` NVIDIA Xids.
 - **9/9 exact recall:** retrieved all 3 start needles (codeword, researcher, observatory), all 3 midpoint needles at ~106K tokens (codeword, vessel, cargo), both end needles at ~211K tokens (codeword, checksum), and the exact verbatim final sentence of *Frankenstein*.
+
+---
+
+## 3. Stock NVIDIA driver, 250 W (2026-12-31)
+
+Measured on the stock NVIDIA kernel module `580.196.11`, power limit `250.00 W`, Strata binary sha256 `51d425b5592a524a4c709a6c2bd72e0b139f58a1ee17a0c59852e490b07be5c2`, Qwen4 `IQ2_S`, `--kv int8`, 256K context, greedy, `128` new tokens. One run per scenario.
+
+**There is no explanation for the difference versus the `512.9` tok/s figure in section 2.5.** That earlier run used `211,848` tokens, `nvidia_rs`, `210 W`, and SoftCeiling. The stock-driver runs below used other prompts, `250 W`, and the stock module. The table is a measurement of that configuration.
+
+| Scenario | Prompt tokens | Prefill tok/s | Decode tok/s | Peak °C | Busy clock min/med MHz | Peak W |
+|---|---:|---:|---:|---:|---:|---:|
+| 16K / 256K | 15999 | 946.65 | 114.83 | 71 | 1189/1328 | 246.2 |
+| 40K / 256K | 39999 | 932.87 | 115.94 | 76 | 1303/1328 | 230.7 |
+| 223K / 256K | 222821 | 890.39 | 114.34 | 80 | 1101/1316 | 236.2 |
+| 256K tokens / 256K ctx | 255999 | 879.42 | 118.85 | 80 | 1126/1303 | 237.1 |
+
+Full note, charts, and raw CSVs: [P100_STOCK_DRIVER_2026-12-31.md](P100_STOCK_DRIVER_2026-12-31.md).
