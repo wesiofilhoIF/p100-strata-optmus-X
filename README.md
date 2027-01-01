@@ -1,5 +1,7 @@
 # p100-strata-optmus-X
 
+[![Português (BR)](https://img.shields.io/badge/lang-Portugu%C3%AAs--BR-green)](README.pt-BR.md)
+
 An opt-in **Tesla P100 (`sm_60`)** fork of [Strata](https://github.com/Niko1221/Strata) (based on `v0.2.35`), bringing together community Pascal optimizations into a single clean, switch-gated codebase.
 
 > **Status: the `v0.2.41` branch is validated on real Tesla P100 hardware (2026-12-29); this `main` branch (`v0.2.35`) is not.**
@@ -16,6 +18,25 @@ An opt-in **Tesla P100 (`sm_60`)** fork of [Strata](https://github.com/Niko1221/
 > - **256K `INT8` (`211,848` tok, `81%` of 256K, `IQ2_S` + CPU vision, `--kv int8 --kv-resident 65536 --spec 4`):** **512.9 tok/s prefill / 61.9 tok/s decode**, **9/9 exact verbatim recall** (`14,170 MiB` VRAM, `91.1 W` avg, `0` Xids). Prompt repeats *Frankenstein* twice + 3 planted needle blocks; host cost on the 16 GB RAM system: `2.58 GiB` pinned RAM for the INT8 KV cache, `12,921 MiB` peak swap (`12,276 MiB` already used at start), and `18.3 GB` disk read during the request.
 > - **Stock driver `580.196.11`, `250.00 W` (2026-12-31, `IQ2_S`, `--kv int8`, n=1):** 16K **946.65 / 114.83**, 40K **932.87 / 115.94**, 223K **890.39 / 114.34**, 256K tokens **879.42 / 118.85** tok/s prefill / decode. There is no explanation for the difference versus the earlier figures. [docs/P100_STOCK_DRIVER_2026-12-31.md](https://github.com/wesiofilhoIF/p100-strata-optmus-X/blob/p100-optmus-0241-special-mitnc/docs/P100_STOCK_DRIVER_2026-12-31.md).
 > - **1-hour continuous live agentic endurance (`IQ3_XXS`, `3,715 s` @ `1 Hz` telemetry):** **78 turns**, **123,251 tokens** at **50.3 tok/s** weighted avg, peak **122,763 tokens in-flight (93.7% of 128K)**, `75 °C` median / `77 °C` max, `86.2 W` avg (`202.8 W` pk), SM clock held at `544 MHz` median by the driver's passive thermal control (starts `~72 °C`, `80 °C` limit; HBM2 remained at `715 MHz`), flat VRAM, **`0` NVIDIA Xids**.
+
+---
+
+## Strata official vs fork P100
+
+Speed comparison between the **official** Strata `v0.2.41` (tag `v0.2.41`, commit `b931c30`, unmodified) and the **P100 fork** (`bench-0241-404` build, Pascal `sm_60` optimizations), running the same Qwen4 `IQ2_S` model (`--kv int8`, MTP spec 4) on the same Tesla P100 16 GB with the stock NVIDIA driver `580.196.11` at `250 W`. Throughput in tok/s (median of runs, higher is better):
+
+![Prefill: official vs fork](docs/official-vs-fork/prefill_en.svg)
+
+![Decode: official vs fork](docs/official-vs-fork/decode_en.svg)
+
+| Scenario | Prefill official | Prefill fork | Gain | Decode official | Decode fork | Gain |
+|---|---:|---:|---:|---:|---:|---:|
+| 16K | 662 | 940 | +42% | 88 | 115 | +31% |
+| 40K | 657 | 962 | +46% | 94 | 118 | +26% |
+| 223K (85%) | 504 | 888 | +76% | 80 | 114 | +43% |
+| 256K | 487 | 869 | +78% | 87 | 106 | +22% |
+
+Full comparison, test conditions, output hashes, and caveats: [docs/official-vs-fork/P100_OFFICIAL_VS_FORK.md](docs/official-vs-fork/P100_OFFICIAL_VS_FORK.md) · raw per-run data: [docs/official-vs-fork/results.csv](docs/official-vs-fork/results.csv).
 
 ---
 
