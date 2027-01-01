@@ -42,6 +42,25 @@ Pascal (`sm_60`) lacks Tensor Cores and `dp4a`, so the usual GPU fast paths don'
 
 This merge and integration effort was put together using **Claude**, **ChatGPT**, **OpenCode**, and **Antigravity** — porting patches across upstream versions, resolving conflicts, auditing diffs, fixing test/portability issues, and validating benchmarks on physical Tesla P100 hardware.
 
+#### AI models used
+
+No single model did this work. Besides the human maintainer, these models ran tasks on this fork and on the P100 testing around it (implementation, review, debate, benchmarks, documentation):
+
+| Vendor | Models | Main work |
+|---|---|---|
+| Anthropic | Claude Opus 5.5, Opus 5.6, Sonnet 5.6, Sonnet 5.5, Haiku 5.5 | coordination, code review, benchmarks, charts, docs |
+| OpenAI (Codex) | GPT-6.3 Astra, GPT-6.2 Sol, GPT-6.1 Terra, GPT-6 Luna | independent reviews, kernel/soak evaluation, CUDA debugging, host tooling |
+| Google (Antigravity) | Gemini 4 Neon, Gemini 4 Hydrogen, Gemini Helium | implementation, GP100 driver tasks, review, benchmarks, debate |
+| xAI | Grok 4.7 | P100/V100 compatibility, driver review, tests |
+| Cursor | Composer 2.5 | porting steps, review fixes, debate |
+| Tencent | Hy4, Hy4 Flash, Hy4.1 Flash | 0.2.41 port, builds, A/B runs, reports and publishing |
+| Alibaba (Qwen) | Qwen4-Max; local Qwen4 35B A3B (also via OpenRouter) | specs, review, debate; agentic tests served by this fork |
+| DeepSeek | DeepSeek V4.1 Flash, V4 Pro | notices, docs, audits, ports |
+| Xiaomi | MiMo V2.6 Pro | GP100 DP4A / Q8 fix |
+| Zhipu | GLM-5.3, GLM-5.4 | test/notice updates, upstream analysis |
+
+Roles are a summary taken from the task history, not a measure of how much each model contributed.
+
 ---
 
 ## Measured Results (Tesla P100 PCIe 16 GB)
