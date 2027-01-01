@@ -6,6 +6,8 @@ A **Tesla P100 (`sm_60`)** fork of [Strata](https://github.com/Niko1221/Strata) 
 
 > **Status: validated on real Tesla P100 PCIe 16 GB hardware (2026-12-29).**
 
+The previous state of `main` (Strata v0.2.35, MIT-licensed code only) is preserved on the branch [`p100-optmus-0235-mit`](https://github.com/wesiofilhoIF/p100-strata-optmus-X/tree/p100-optmus-0235-mit).
+
 **Documentation by topic:**
 
 [![Status](https://img.shields.io/badge/Status-test_bed-blue)](docs/P100_STATUS.md) [![New benchmark](https://img.shields.io/badge/New_benchmark-2027--01--01-orange)](docs/official-vs-fork-2027-01-01/REPORT.md) [![Previous comparison](https://img.shields.io/badge/Previous_comparison-official_vs_fork-green)](docs/official-vs-fork/P100_OFFICIAL_VS_FORK.md) [![Summary](https://img.shields.io/badge/Summary-official_vs_fork-green)](docs/OFFICIAL_VS_FORK_SUMMARY.md) [![About](https://img.shields.io/badge/About-project-lightgrey)](docs/ABOUT.md) [![Results](https://img.shields.io/badge/Measured_results-P100-blue)](docs/P100_RESULTS.md) [![Features](https://img.shields.io/badge/Features-Pascal-blue)](docs/FEATURES.md) [![Building](https://img.shields.io/badge/Building-sm__60-blue)](docs/BUILDING.md) [![CLI](https://img.shields.io/badge/Native_CLI-strata--optmus-blue)](docs/CLI_NATIVE.md) [![Roadmap](https://img.shields.io/badge/Roadmap-lightgrey)](docs/ROADMAP.md) [![Credits](https://img.shields.io/badge/Credits-and_licenses-lightgrey)](#credits--licenses)

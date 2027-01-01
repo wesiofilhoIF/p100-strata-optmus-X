@@ -6,6 +6,8 @@ Um fork **Tesla P100 (`sm_60`)** do [Strata](https://github.com/Niko1221/Strata)
 
 > **Status: validado em hardware real de Tesla P100 PCIe 16 GB (2026-12-29).**
 
+O estado anterior do `main` (Strata v0.2.35, código somente MIT) está preservado no branch [`p100-optmus-0235-mit`](https://github.com/wesiofilhoIF/p100-strata-optmus-X/tree/p100-optmus-0235-mit).
+
 **Documentação por assunto:**
 
 [![Status](https://img.shields.io/badge/Status-banca_de_testes-blue)](docs/P100_STATUS.pt-BR.md) [![Novo benchmark](https://img.shields.io/badge/Novo_benchmark-2027--01--01-orange)](docs/official-vs-fork-2027-01-01/REPORT.pt-BR.md) [![Comparação anterior](https://img.shields.io/badge/Compara%C3%A7%C3%A3o_anterior-oficial_vs_fork-green)](docs/official-vs-fork/P100_OFFICIAL_VS_FORK.pt-BR.md) [![Resumo](https://img.shields.io/badge/Resumo-oficial_vs_fork-green)](docs/OFFICIAL_VS_FORK_SUMMARY.pt-BR.md) [![Sobre](https://img.shields.io/badge/Sobre-o_projeto-lightgrey)](docs/ABOUT.pt-BR.md) [![Resultados](https://img.shields.io/badge/Resultados_medidos-P100-blue)](docs/P100_RESULTS.pt-BR.md) [![Recursos](https://img.shields.io/badge/Recursos-Pascal-blue)](docs/FEATURES.pt-BR.md) [![Compilação](https://img.shields.io/badge/Compila%C3%A7%C3%A3o-sm__60-blue)](docs/BUILDING.pt-BR.md) [![CLI](https://img.shields.io/badge/CLI_nativa-strata--optmus-blue)](docs/CLI_NATIVE.pt-BR.md) [![Roadmap](https://img.shields.io/badge/Roadmap-lightgrey)](docs/ROADMAP.pt-BR.md) [![Créditos e licenças](https://img.shields.io/badge/Cr%C3%A9ditos_e_licen%C3%A7as-lightgrey)](#créditos-e-licenças)
