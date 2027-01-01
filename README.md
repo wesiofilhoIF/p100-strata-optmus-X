@@ -1,5 +1,7 @@
 # p100-strata-optmus-X
 
+[![Português (BR)](https://img.shields.io/badge/lang-Portugu%C3%AAs--BR-green)](README.pt-BR.md)
+
 A **Tesla P100 (`sm_60`)** fork of [Strata](https://github.com/Niko1221/Strata) (rebased onto `v0.2.41` / engine `0.1.93`), bringing together community Pascal optimizations with out-of-the-box GP100 defaults and full switch-gated fallback.
 
 > **Status: validated on real Tesla P100 PCIe 16 GB hardware (2026-12-29).**
@@ -8,6 +10,25 @@ A **Tesla P100 (`sm_60`)** fork of [Strata](https://github.com/Niko1221/Strata) 
 > - **16K (`15,999` tok, `IQ2_S`, `--kv int8 --spec 4`, 3× alternating unthrottled median):** **942.62 tok/s prefill (+43.1%) / 119.01 tok/s decode (+34.2%)** (`-694 MiB` VRAM, `-4 °C` peak, `-26.9 W` avg / `-42.2 W` peak power vs unthrottled `0.2.38 IQ2_S`, `10,240/10,240` experts resident; one `0.2.38` run dipped to `1303 MHz` — `13 MHz` below the script's `1316 MHz` cutoff — and is included; excluding it gives `+42.8% / +34.9%`).
 > - **128K & 256K long context (`IQ2_S` + CPU vision, `--spec 4`):** **467.6 tok/s prefill (+31.5%) / 46.7 tok/s decode (+30.8%)** on **106,002 tokens** (*Frankenstein* 1-shot, `--kv q4_0`, `-820 MiB` VRAM vs `0.2.38 IQ2_S`; 5/5 recall on both versions — 4 factual answers + exact verbatim final sentence; single runs, not temperature-matched: `0.2.38` started at `55 °C`, `0.2.41` at `69 °C`), **52.5 tok/s** at **118,884 tokens** in multi-turn OpenCode, and **512.9 tok/s prefill / 61.9 tok/s decode** on **211,848 tokens (81% of 256K, `--kv int8 --kv-resident 65536`; prompt repeats *Frankenstein* twice + 3 planted needle blocks)** with **9/9 exact recall** (`14,170 MiB` VRAM, `91.1 W` avg, `0` Xids; host cost on 16 GB RAM system: `2.58 GiB` pinned RAM for INT8 KV cache, `12,921 MiB` peak swap with `12,276 MiB` used at start, `18.3 GB` disk read).
 > - **1-hour continuous live agentic endurance (`IQ3_XXS`, `3,715 s` @ `1 Hz` telemetry):** **78 live OpenCode turns**, **123,251 tokens generated** at **50.3 tok/s** weighted average (`42.5–90.4 tok/s`), peak **122,763 tokens in-flight (93.7% of 128K)**, `92.4%` KV prefix reuse (`4.99M` tokens), `74.6%` MTP accept, `75 °C` median / `77 °C` max, `86.2 W` avg (`202.8 W` pk), SM clock held at `544 MHz` median by the driver's passive thermal control (starts `~72 °C`, `80 °C` limit; HBM2 remained at `715 MHz`), flat VRAM, and **`0` NVIDIA Xids**.
+
+---
+
+## Strata official vs fork P100
+
+Speed comparison between the **official** Strata `v0.2.41` (tag `v0.2.41`, commit `b931c30`, unmodified) and the **P100 fork** (`bench-0241-404` build, Pascal `sm_60` optimizations), running the same Qwen4 `IQ2_S` model (`--kv int8`, MTP spec 4) on the same Tesla P100 16 GB with the stock NVIDIA driver `580.196.11` at `250 W`. Throughput in tok/s (median of runs, higher is better):
+
+![Prefill: official vs fork](docs/official-vs-fork/prefill_en.svg)
+
+![Decode: official vs fork](docs/official-vs-fork/decode_en.svg)
+
+| Scenario | Prefill official | Prefill fork | Gain | Decode official | Decode fork | Gain |
+|---|---:|---:|---:|---:|---:|---:|
+| 16K | 662 | 940 | +42% | 88 | 115 | +31% |
+| 40K | 657 | 962 | +46% | 94 | 118 | +26% |
+| 223K (85%) | 504 | 888 | +76% | 80 | 114 | +43% |
+| 256K | 487 | 869 | +78% | 87 | 106 | +22% |
+
+Full comparison, test conditions, output hashes, and caveats: [docs/official-vs-fork/P100_OFFICIAL_VS_FORK.md](docs/official-vs-fork/P100_OFFICIAL_VS_FORK.md) · raw per-run data: [docs/official-vs-fork/results.csv](docs/official-vs-fork/results.csv).
 
 ---
 

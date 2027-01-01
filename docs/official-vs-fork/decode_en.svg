@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="770" viewBox="0 0 1200 770" font-family="DejaVu Sans, Arial, Helvetica, sans-serif">
+<rect width="1200" height="770" fill="#FFFFFF"/>
+<text x="600.0" y="58" text-anchor="middle" font-size="40" font-weight="700" fill="#1F1F1F">Answer writing (decode)</text>
+<text x="600.0" y="92" text-anchor="middle" font-size="26" fill="#555555">tokens per second — higher is better</text>
+<text x="600.0" y="124" text-anchor="middle" font-size="22" fill="#555555">Strata 0.2.41 on one P100 · the green % shows how much faster the fork is</text>
+<rect x="350.0" y="146" width="24" height="24" fill="#A3A3A3"/>
+<text x="386.0" y="168" font-size="26" fill="#1F1F1F">Strata official</text>
+<rect x="650.0" y="146" width="24" height="24" fill="#0B7A75"/>
+<text x="686.0" y="168" font-size="26" fill="#1F1F1F">Fork P100</text>
+<rect x="143.0" y="402.6" width="92" height="207.4" fill="#A3A3A3"/>
+<rect x="245.0" y="338.9" width="92" height="271.1" fill="#0B7A75"/>
+<text x="189.0" y="392.6" text-anchor="middle" font-size="26" fill="#1F1F1F">88</text>
+<text x="291.0" y="328.9" text-anchor="middle" font-size="26" fill="#1F1F1F">115</text>
+<text x="240.0" y="290.9" text-anchor="middle" font-size="34" font-weight="700" fill="#0B7A75">+31%</text>
+<text x="240.0" y="654" text-anchor="middle" font-size="28" font-weight="600" fill="#1F1F1F">16K</text>
+<rect x="383.0" y="388.4" width="92" height="221.6" fill="#A3A3A3"/>
+<rect x="485.0" y="331.9" width="92" height="278.1" fill="#0B7A75"/>
+<text x="429.0" y="378.4" text-anchor="middle" font-size="26" fill="#1F1F1F">94</text>
+<text x="531.0" y="321.9" text-anchor="middle" font-size="26" fill="#1F1F1F">118</text>
+<text x="480.0" y="283.9" text-anchor="middle" font-size="34" font-weight="700" fill="#0B7A75">+26%</text>
+<text x="480.0" y="654" text-anchor="middle" font-size="28" font-weight="600" fill="#1F1F1F">40K</text>
+<rect x="623.0" y="421.4" width="92" height="188.6" fill="#A3A3A3"/>
+<rect x="725.0" y="341.3" width="92" height="268.7" fill="#0B7A75"/>
+<text x="669.0" y="411.4" text-anchor="middle" font-size="26" fill="#1F1F1F">80</text>
+<text x="771.0" y="331.3" text-anchor="middle" font-size="26" fill="#1F1F1F">114</text>
+<text x="720.0" y="293.3" text-anchor="middle" font-size="34" font-weight="700" fill="#0B7A75">+43%</text>
+<text x="720.0" y="654" text-anchor="middle" font-size="28" font-weight="600" fill="#1F1F1F">223K (85%)</text>
+<rect x="863.0" y="404.9" width="92" height="205.1" fill="#A3A3A3"/>
+<rect x="965.0" y="360.1" width="92" height="249.9" fill="#0B7A75"/>
+<text x="909.0" y="394.9" text-anchor="middle" font-size="26" fill="#1F1F1F">87</text>
+<text x="1011.0" y="350.1" text-anchor="middle" font-size="26" fill="#1F1F1F">106</text>
+<text x="960.0" y="312.1" text-anchor="middle" font-size="34" font-weight="700" fill="#0B7A75">+22%</text>
+<text x="960.0" y="654" text-anchor="middle" font-size="28" font-weight="600" fill="#1F1F1F">256K</text>
+<line x1="120" y1="610" x2="1080" y2="610" stroke="#1F1F1F" stroke-width="2"/>
+<text x="600.0" y="708" text-anchor="middle" font-size="22" fill="#555555">16K and 40K: median of 3 runs · 223K and 256K: 1 run</text>
+<text x="600.0" y="744" text-anchor="middle" font-size="22" fill="#555555">Same GPU, model and test conditions · source: results.csv</text>
+</svg>
