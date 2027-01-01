@@ -189,10 +189,10 @@ class Dockerfiles(unittest.TestCase):
 
     def test_publish_passes_every_shape_engine_the_fetch_script_prints(self):
         text = (DOCKER / "publish.sh").read_text(encoding="utf-8")
-        for shape in ("hy4", "inkling2", "ling32", "q4_lite"):
+        for shape in ("hy4", "inkling2", "ling32", "q4_lite", "nemochonk", "glimmer"):
             self.assertIn(f'--shape-engine "{shape}:', text, shape)
         fetch = (DOCKER / "fetch-engines.py").read_text(encoding="utf-8")
-        for shape in ("hy4", "inkling2", "ling32", "q4_lite"):
+        for shape in ("hy4", "inkling2", "ling32", "q4_lite", "nemochonk", "glimmer"):
             self.assertIn(f'pick_shape(feed, "{shape}"', fetch, shape)
 
     def test_binary_deps_and_package_engine_exist_where_the_dockerfile_copies_them(self):
@@ -420,19 +420,9 @@ class Publishing(unittest.TestCase):
         self.assertEqual(doc.count("docker build -t strata:src"), doc.count("--build-arg STRATA_COMMIT=$(git rev-parse HEAD)"))
         self.assertIn("/data/install/", (ROOT.parent / "tools" / "docker" / "Dockerfile.src.dockerignore").read_text(encoding="utf-8"))
 
-    def test_workflow_is_manual_and_pushes_only_on_request(self):
-        data = yaml.safe_load(self.WORKFLOW.read_text(encoding="utf-8"))
-        triggers = data.get("on", data.get(True))            # YAML 1.1 reads a bare `on` as True
-        self.assertEqual(set(triggers), {"workflow_dispatch"})
-        inputs = triggers["workflow_dispatch"]["inputs"]
-        self.assertIn("release_tag", inputs)
-        self.assertFalse(inputs["push"]["default"])
-        self.assertEqual(data["permissions"], {"contents": "read"})
-        self.assertEqual(data["jobs"]["image"]["permissions"], {"contents": "read", "packages": "write"})
-        text = self.WORKFLOW.read_text(encoding="utf-8")
-        self.assertIn("ghcr.io/niko1221/strata", text)
-        self.assertIn("docker/publish.sh", text)
-        self.assertNotIn("${{ secrets.GITHUB_TOKEN }}\" |", text)   # the token goes through an env variable, not into the command line
+    def test_no_publishing_workflow_is_shipped_by_the_fork(self):
+        # fork: this snapshot has no docker-images.yml, so no workflow pushes images to a registry; publishing stays manual
+        self.assertFalse(self.WORKFLOW.exists(), "the fork must not carry an image-publishing workflow")
 
 
 if __name__ == "__main__":

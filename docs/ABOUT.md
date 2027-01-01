@@ -3,13 +3,13 @@
 [← Back to the README](../README.md)
 # About this project
 
-The main goal is to run **Qwen4 35B A3B ISTA (`IQ3_XXS`, INT8 KV cache)** well on a **Tesla P100 PCIe 16 GB** paired with a 16 GB RAM host.
+The main goal is to run **Qwen4 35B A3B GSQ-RCO (`IQ3_XXS` and `IQ2_S`, INT8/Q4_0 KV cache)** at full speed on a **Tesla P100 PCIe 16 GB** paired with a 16 GB RAM host.
 
-Pascal (`sm_60`) lacks Tensor Cores and `dp4a`, so the usual GPU fast paths don't apply — instead, it shines with **FP16 / `HFMA2`** and `XMAD`-based integer math. Rather than reinventing everything from scratch, this repo merges the best publicly available `sm_60` ideas and kernels from across the community into one place, while keeping **every single optimization strictly opt-in** via environment variables (with all flags off, behavior matches upstream Strata).
+Pascal (`sm_60`) lacks Tensor Cores and `dp4a`, so the usual GPU fast paths don't apply — instead, it shines with **FP16 / `HFMA2`** and `XMAD`-based integer math. This fork merges the best publicly available `sm_60` kernels and VRAM-compaction improvements into one codebase, enabled automatically on Pascal GP100 (`sm_60`) cards via `nv_defaults.cpp` while remaining switch-overridable (`STRATA_SM60_PERF=0` disables the main GP100 perf table while keeping the 2 NVFP4 switches; `STRATA_DEFAULTS=026` keeps 7 baseline + 2 NVFP4 switches; any individual switch can be overridden with `=0`).
 
 ### Built with AI collaboration
 
-This merge and integration effort was put together using **Claude**, **ChatGPT**, **OpenCode**, and **Antigravity** — porting patches across upstream versions, resolving conflicts, auditing diffs, fixing test/portability issues, and keeping everything documented and reproducible and then testing it on a real Tesla P100. The v0.2.41 port with those results is on its own branch, `p100-optmus-0241-special-mitnc`.
+This merge and integration effort was put together using **Claude**, **ChatGPT**, **OpenCode**, and **Antigravity** — porting patches across upstream versions, resolving conflicts, auditing diffs, fixing test/portability issues, and validating benchmarks on physical Tesla P100 hardware.
 
 #### AI models used
 

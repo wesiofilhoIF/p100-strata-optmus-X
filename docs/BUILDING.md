@@ -26,7 +26,7 @@ cmake --build --preset p100-optmus-cpu
 ctest --preset p100-optmus-cpu
 ```
 
-Equivalent explicit flags (if you want to customize paths or enable NemoChonk):
+Equivalent explicit flags (if you want to customize paths or disable NemoChonk):
 
 ```bash
 cmake -S engine -B build/sm60 -G Ninja \
@@ -46,7 +46,7 @@ cmake -S engine -B build/sm60 -G Ninja \
 ninja -C build/sm60
 ```
 
-Add `-DSTRATA_BUILD_NEMOCHONK_P100=ON` only if you also want the standalone `strata-nemochonk-p100` target.
+Pass `-DSTRATA_BUILD_NEMOCHONK_P100=OFF` if you want to skip the standalone `strata-nemochonk-p100` target (enabled by default for native CUDA builds with `STRATA_EXPERIMENTAL_SM60=ON`).
 
 ### Day-1 P100 Parity Matrix & CI
 

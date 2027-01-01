@@ -207,7 +207,7 @@ class EngineReading(unittest.TestCase):
                     if m.start() - (txt.rfind("\n", 0, m.start()) + 1) > text.find("//") >= 0 or text.lstrip().startswith("//"):
                         continue
                     sites.setdefault(p.relative_to(self.metal).as_posix(), []).append(pat)
-        self.assertEqual(sorted(sites), ["src/engine/prompt_chain.inc", "src/engine/window.cpp"], sites)
+        self.assertEqual(sorted(sites), ["src/dsv41/ds4_finish.cpp", "src/engine/prompt_chain.inc", "src/engine/window.cpp"], sites)
 
     def test_each_site_is_behind_its_guard(self):
         window = self.read("src/engine/window.cpp")
@@ -243,7 +243,11 @@ class EngineReading(unittest.TestCase):
         self.assertIn("sx_on_ && b.k4", chain[max(0, i - 2500):i])
         self.assertNotIn("q4m_mm.metal", "\n".join(ln.split("//")[0] for ln in (chain + window).splitlines()))
         self.assertNotIn("MetalPerformancePrimitives", (self.metal / "kernels" / "q4m_moe.metal").read_text(encoding="utf-8"))
-        # (5) the emulation the proof of all this runs on: STRATA_METAL_EMULATE_PRE26=1 makes the compile of any library that includes MPP fail
+        # (5) dsv41 Metal MPP prompt kernels (dense_mm.metal / moe_mm.metal) compile lazily and return false on compile failure (pre-macOS 26)
+        ds4 = self.read("src/dsv41/ds4_finish.cpp")
+        self.assertIn("if (g_lib_mm < 0) return false;", ds4)
+        self.assertIn("return g_lib_moe >= 0;", ds4)
+        # (6) the emulation the proof of all this runs on: STRATA_METAL_EMULATE_PRE26=1 makes the compile of any library that includes MPP fail
         self.assertIn("STRATA_METAL_EMULATE_PRE26", self.read("src/mtl_rt.mm"))
 
 

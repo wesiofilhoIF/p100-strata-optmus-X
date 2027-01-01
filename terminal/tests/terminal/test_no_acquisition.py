@@ -52,6 +52,7 @@ NETWORK_ALLOWED = {
 #: Modules that import the installer on purpose, with the explicit command that reaches them.
 INSTALLER_IMPORT_ALLOWED = {
     "strata_control/calibration.py": "`strata engine calibrate`: an explicit tuning command, imports setup lazily",
+    "strata_control/updater.py": "`strata update`: an explicit update command, imports setup lazily to refresh untouched local run configs (nothing downloaded)",
 }
 
 SERVING_DIRS = ("serve", "strata_cli", "strata_control")
@@ -77,7 +78,8 @@ class ImportGraphTests(unittest.TestCase):
             "c.parser()\n"
             "root = os.getcwd()\n"
             "mods = {n: os.path.relpath(m.__file__, root).replace(os.sep, '/') for n, m in list(sys.modules.items())\n"
-            "        if getattr(m, '__file__', None) and os.path.abspath(m.__file__).startswith(root)}\n"
+            "        if getattr(m, '__file__', None) and os.path.abspath(m.__file__).startswith(root)\n"
+            "        and 'site-packages' not in m.__file__}\n"
             "print(json.dumps({'mods': mods, 'names': sorted(sys.modules)}))\n")
         r = subprocess.run([sys.executable, "-c", script], cwd=ROOT, capture_output=True, text=True, timeout=120)
         self.assertEqual(r.returncode, 0, r.stderr[-1000:])

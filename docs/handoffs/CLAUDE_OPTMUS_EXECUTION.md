@@ -19,7 +19,7 @@
 
 ## 1. Estado do git
 
-- Repositório local: `/home/wesio/src/p100-research/p100-strata-optmus-X`, branch `main`. Remoto: `wesiofilhoIF/p100-strata-optmus-X`.
+- Repositório local: `<local-checkout>/p100-strata-optmus-X`, branch `main`. Remoto: `wesiofilhoIF/p100-strata-optmus-X`.
 - **Commit inicial:** `8678e400497f4171b039697160bafc6c49736f00` (= `origin/main`, árvore limpa no início, baseline `ctest -R optmus` 4/4).
 - **Commits desta execução (20 no push `8678e40..248fff0`, mais o commit de documentação que atualizou este arquivo; a lista abaixo é a de código/CI, os `docs(handoff)` intermediários não são listados):**
 

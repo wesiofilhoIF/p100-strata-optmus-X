@@ -3,13 +3,13 @@
 [← Voltar ao README](../README.pt-BR.md)
 # Sobre este projeto
 
-O objetivo principal é rodar bem **Qwen4 35B A3B ISTA (`IQ3_XXS`, cache KV INT8)** em uma **Tesla P100 PCIe 16 GB** combinada com um host de `16 GB` de RAM.
+O objetivo principal é rodar em velocidade máxima **Qwen4 35B A3B GSQ-RCO (`IQ3_XXS` e `IQ2_S`, cache KV INT8/Q4_0)** em uma **Tesla P100 PCIe 16 GB** combinada com um host de `16 GB` de RAM.
 
-Pascal (`sm_60`) não tem Tensor Cores nem `dp4a`, então os caminhos rápidos usuais de GPU não se aplicam — em vez disso, ele se destaca com **FP16 / `HFMA2`** e matemática inteira baseada em `XMAD`. Em vez de reinventar tudo do zero, este repositório reúne as melhores ideias e kernels públicos para `sm_60` da comunidade em um só lugar, mantendo **cada otimização estritamente opcional** por meio de variáveis de ambiente (com todas as chaves desligadas, o comportamento corresponde ao Strata upstream).
+Pascal (`sm_60`) não tem Tensor Cores nem `dp4a`, então os caminhos rápidos usuais de GPU não se aplicam — em vez disso, ele se destaca com **FP16 / `HFMA2`** e matemática inteira baseada em `XMAD`. Este fork reúne os melhores kernels `sm_60` e melhorias de compactação de VRAM disponíveis publicamente em uma única base de código, ativados automaticamente em placas Pascal GP100 (`sm_60`) via `nv_defaults.cpp` e ainda controláveis por chaves (`STRATA_SM60_PERF=0` desativa a tabela principal de desempenho GP100 mantendo as 2 chaves NVFP4; `STRATA_DEFAULTS=026` mantém 7 chaves básicas + 2 NVFP4; qualquer chave individual pode ser substituída com `=0`).
 
 ### Feito com colaboração de IA
 
-Este trabalho de fusão e integração foi realizado com **Claude**, **ChatGPT**, **OpenCode** e **Antigravity** — portando patches entre versões do upstream, resolvendo conflitos, auditando diffs, corrigindo problemas de teste e portabilidade, mantendo tudo documentado e reproduzível e depois testando em uma Tesla P100 física. A porta `v0.2.41` com esses resultados está em sua própria branch, `p100-optmus-0241-special-mitnc`.
+Este trabalho de fusão e integração foi realizado com **Claude**, **ChatGPT**, **OpenCode** e **Antigravity** — portando patches entre versões do upstream, resolvendo conflitos, auditando diffs, corrigindo problemas de teste e portabilidade e validando benchmarks em hardware físico de Tesla P100.
 
 #### Modelos de IA usados
 

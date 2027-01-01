@@ -68,6 +68,37 @@ class KfdDetection(unittest.TestCase):
     def test_no_kfd(self):
         self.assertEqual(setup.amd_gpus(str(self.root)), [])
 
+    def two_cards_in_a_container(self, nodes_passed: list[int]) -> list[dict]:
+        """An RX 7900 XTX (renderD128) and an RX 6900 XT (renderD129) in the host's topology; a container gets only `nodes_passed`."""
+        fake_sysfs(self.root / "sys", [
+            (0, 0, 0, None, 0),
+            (110000, 192, 128, "Radeon RX 7900 XTX", 24 << 30),
+            (100300, 160, 129, "AMD Radeon RX 6900 XT", 16 << 30),
+        ])
+        (self.root / "dev/dri").mkdir(parents=True)
+        for minor in nodes_passed:
+            (self.root / f"dev/dri/renderD{minor}").touch()
+        return setup.amd_gpus(str(self.root / "sys"), dev=str(self.root / "dev"))
+
+    def test_a_card_whose_render_node_is_missing_is_left_out(self):
+        # an LXC on the 2026-12-20 rig: /sys showed both cards, /dev/dri held renderD128 only, and launch offered the RX 6900 XT
+        g = self.two_cards_in_a_container([128])
+        self.assertEqual([(x["arch"], x["index"]) for x in g], [("gfx1100", 0)])
+
+    def test_a_card_left_out_keeps_the_numbers_of_the_cards_after_it(self):
+        g = self.two_cards_in_a_container([129])
+        self.assertEqual([(x["arch"], x["index"]) for x in g], [("gfx1030", 1)])        # HIP's number of that node, as --gpu 1 names it
+
+    def test_every_card_with_its_node(self):
+        g = self.two_cards_in_a_container([128, 129])
+        self.assertEqual([(x["arch"], x["index"]) for x in g], [("gfx1100", 0), ("gfx1030", 1)])
+
+    def test_no_dri_folder_leaves_every_card_in(self):
+        fake_sysfs(self.root / "sys", [(110000, 192, 128, None, 24 << 30), (100300, 160, 129, None, 16 << 30)])
+        (self.root / "dev").mkdir()
+        g = setup.amd_gpus(str(self.root / "sys"), dev=str(self.root / "dev"))
+        self.assertEqual([x["index"] for x in g], [0, 1])
+
     def test_rocm_index_per_family(self):
         # gfx906 (Instinct MI50 / MI60 / Radeon VII) is the one supported arch without wheels: it runs from a source
         # build on a system ROCm 6.x, not driven by setup (docs/AMD_HIP.md, the gfx906 section)
@@ -172,16 +203,11 @@ class GpuLists(unittest.TestCase):
 
     def test_wheels_hold_one_family(self):
         with tempfile.TemporaryDirectory() as d:        # no system ROCm there: the wheels would be needed
-            old = setup.os.environ.get("ROCM_PATH")
-            setup.os.environ["ROCM_PATH"] = d
-            try:
+            # hermetic: this machine may have a real ROCm at SYSTEM_ROCM_DEFAULT (/opt/rocm) or hipcc on PATH
+            with mock.patch.object(setup, "SYSTEM_ROCM_DEFAULT", str(Path(d) / "no-system-rocm")), \
+                    mock.patch.dict(setup.os.environ, {"ROCM_PATH": d, "PATH": d}):
                 with self.assertRaises(SystemExit):
                     setup.rocm_root(["gfx1100", "gfx1201"])
-            finally:
-                if old is None:
-                    del setup.os.environ["ROCM_PATH"]
-                else:
-                    setup.os.environ["ROCM_PATH"] = old
 
     def test_runtime_only_system_rocm_falls_back_to_the_wheels(self):
         """#446: a system ROCm 7 with hipcc and libhipblas but no HIP development files (no hip-lang CMake package, no
@@ -798,8 +824,9 @@ class RocmSplitLayout(unittest.TestCase):
 
     def env(self, **kw):
         env = {k: v for k, v in setup.os.environ.items() if k not in ("ROCM_PATH",)}
+        # no hipcc on PATH unless a test puts one there: the real PATH of this machine may hold a ROCm's hipcc (/opt/rocm/bin)
+        env["PATH"] = str(self._empty_bin)
         env.update(kw)
-        env.setdefault("PATH", str(self._empty_bin))   # no hipcc on PATH unless a test puts one there
         return mock.patch.dict(setup.os.environ, env, clear=True)
 
     def setUp(self):
@@ -807,6 +834,10 @@ class RocmSplitLayout(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self._empty_bin = Path(self._tmp.name) / "empty-bin"
         self._empty_bin.mkdir()
+        # hermetic: a real ROCm at /opt/rocm on this machine must not answer for a test's "no system ROCm" case
+        patch = mock.patch.object(setup, "SYSTEM_ROCM_DEFAULT", str(Path(self._tmp.name) / "no-system-rocm"))
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def test_fedora_rocm_path_usr(self):
         """ROCM_PATH=/usr: the compiler is in /usr/bin and the libraries in /usr/lib64."""
