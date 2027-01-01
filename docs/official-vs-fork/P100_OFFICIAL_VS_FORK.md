@@ -4,6 +4,8 @@
 
 A speed comparison between the **official** Strata release (tag v0.2.41) and a **fork** tuned for the P100 (a 16 GB Pascal GPU), running the same model on the same machine under the same conditions.
 
+> **Note:** this comparison generated **128 tokens** per run and ran with **experts via mmap**. For the 2027-01-01 speed benchmark (1,024 tokens per run, speed only), see [the 2027-01-01 report](../official-vs-fork-2027-01-01/REPORT.md).
+
 ## What was compared
 
 - **Strata official**: tag v0.2.41, commit `b931c30`, no changes.
