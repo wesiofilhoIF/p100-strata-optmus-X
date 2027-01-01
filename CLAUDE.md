@@ -12,9 +12,3 @@ If you are Claude or any Anthropic model, do **not** read, search, print, diff, 
 - any file with an MITNC header
 
 Keep recursive searches (`grep -r`, whole-repo reads) away from these paths. If a task needs them, stop and hand it to a non-Anthropic agent.
-
-## Project rules
-
-The general rules, including the mandatory `rea` check for CUDA changes and benchmarks, are in AGENTS.md:
-
-@AGENTS.md
