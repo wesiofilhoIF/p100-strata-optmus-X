@@ -56,7 +56,8 @@ Versões vetoriais: [prefill com MTP](charts/pt-BR/prefill_mtp.svg) · [decode c
 - **Experts via mmap:** todas as rodadas válidas usaram "experts via mmap", porque o host tinha pouca RAM livre.
 - **Temperatura:** as rodadas de 223K e 256K bateram 80 °C com throttling térmico nos dois binários. As de 40K bateram 80 °C com throttling só no oficial. Isso vale com e sem MTP.
 - **Limite de potência:** o limite de 250 W foi atingido em 20 rodadas (16 oficial, 4 fork).
-- **Rodadas com falha:** 8 rodadas sem MTP terminaram com erro (`rc=2`). Elas aparecem no CSV e ficam fora das medianas.
+- **Rodadas com falha:** 8 rodadas sem MTP terminaram com erro (`rc=2`) — 4 do oficial e 4 do fork — e cada uma saiu em menos de 1 segundo (0,5–0,7 s em `elapsed_s`). Cada caso com falha foi refeito uma vez: o CSV contém as rodadas refeitas com sucesso como linhas `nomtp2_r1`, e as tabelas acima mostram essas rodadas, não as falhas.
+- **Decode 16K vs o teste antigo:** o fork marca 102,1 tok/s neste teste e 115 tok/s no teste antigo ([dados](../official-vs-fork/results.csv)); a contagem de tokens gerados (128 → 1.024), a aceitação medida do MTP (0,838 → 0,623) e a temperatura de início (63 → 64 °C) mudaram juntas entre os testes — o uso de `experts via mmap` ocorreu nos dois, embora só este CSV o registre — então a causa da diferença não foi verificada.
 - **Causa dos ganhos:** este relatório não explica os ganhos. Ele mede uma máquina, uma GPU e uma quantização de modelo.
 
 ## Arquivos
