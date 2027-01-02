@@ -19,3 +19,16 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+-------------------------------------------------------------------------------
+NOTICE: PART OF THIS CODE IS NOT UNDER THE MIT LICENSE ABOVE.
+
+Portions of this software are ported from
+zzzprojectpage/P100-Strata-Special-Kernels and are not uniformly licensed.
+Portions taken through upstream commit eb3d2e474 (before 86d5528) remain
+under the MIT License above. Portions taken from commit 511a175 onward
+(after the upstream license change at 86d5528) follow the MIT + NO CLAUDE
+License (MITNC-1.0), which excludes Anthropic, PBC and its affiliates and is
+not classified as open source under the Open Source Initiative definition.
+The affected files and both license texts are listed in
+notices/P100-STRATA-SPECIAL-KERNELS.txt.
